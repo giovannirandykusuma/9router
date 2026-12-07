@@ -253,6 +253,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         strictProxy: resolvedProxy.strictProxy === true,
       },
       connectionId: connection.id,
+      // Count only the Codex connections this request can still select for failover.
+      ...(providerId === "codex" ? { availableAccountCount: availableConnections.length } : {}),
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
