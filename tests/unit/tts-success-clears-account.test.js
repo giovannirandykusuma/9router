@@ -35,6 +35,9 @@ vi.mock("@/sse/services/model.js", () => ({
 vi.mock("@/sse/services/keyAccess.js", () => ({
   getKeyAccessContext: mocks.getKeyAccessContext,
   enforceKeyAccess: mocks.enforceKeyAccess,
+  pruneComboModelsForKey: (_ctx, models) => models,
+  getAllowedConnectionIdsForProvider: async () => null,
+  keyAccessDeniedResponse: () => new Response("denied", { status: 403 }),
 }));
 
 vi.mock("open-sse/handlers/ttsCore.js", () => ({

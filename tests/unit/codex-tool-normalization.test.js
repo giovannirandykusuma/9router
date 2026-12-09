@@ -308,7 +308,7 @@ describe("CodexExecutor tool normalization", () => {
 
   it.each([
     { model: "gpt-6.2-sol", lite: true },
-    { model: "gpt-6.2-astra", lite: false },
+    { model: "gpt-6.2-astra", lite: true }, // fork registry marks Astra responsesLite (verified catalog)
   ])("sanitizes uniqueItems in serialized outbound tools for $model", ({ model, lite }) => {
     const executor = new CodexExecutor();
     const sourceParameters = {

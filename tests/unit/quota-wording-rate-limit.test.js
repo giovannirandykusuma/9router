@@ -58,7 +58,8 @@ describe("checkFallbackError — provider quota wording (issues #5981/#5982)", (
   it("keeps ordinary 4xx request failures request-scoped", () => {
     // The new rules must not swallow genuine request-scoped errors.
     expect(checkFallbackError(413, "Payload too large for the endpoint")).toEqual({
-      shouldFallback: false, cooldownMs: 0, requestScoped: true,
+      // Fork: HTTP 413 is a terminal status rule, not the generic request-scoped branch.
+      shouldFallback: false, cooldownMs: 0, newBackoffLevel: 0,
     });
     expect(checkFallbackError(400, "This model's maximum context length is 1048576 tokens")).toEqual({
       shouldFallback: false, cooldownMs: 0, requestScoped: true,

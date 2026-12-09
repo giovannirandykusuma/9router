@@ -12,6 +12,9 @@ export function getQuotaCooldown(backoffLevel = 0) {
   return Math.min(cooldown, BACKOFF_CONFIG.max);
 }
 
+// Provider-specific quota wording that overrides the terminal 413 rule (Groq TPM, upstream #5981).
+const PROVIDER_QUOTA_413_TEXT = ["rate_limit_exceeded", "tokens per minute", "requests per minute"];
+
 /**
  * Check if error should trigger account fallback (switch to next account)
  * Config-driven: terminal statuses take precedence, then ERROR_RULES match top-to-bottom
@@ -37,8 +40,11 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
     return { shouldFallback: false, cooldownMs: 0 };
   }
 
+  // A terminal status (413) stays terminal unless the provider's own wording says rate limit:
+  // Groq reports a per-minute token quota as 413 + rate_limit_exceeded (upstream #5981).
   const terminalStatusRule = ERROR_RULES.find(rule => rule.status === status && rule.fallback === false);
-  if (terminalStatusRule) {
+  const rateLimitWording = PROVIDER_QUOTA_413_TEXT.some(text => lowerError.includes(text));
+  if (terminalStatusRule && !rateLimitWording) {
     return { shouldFallback: false, cooldownMs: 0, newBackoffLevel: backoffLevel };
   }
 
