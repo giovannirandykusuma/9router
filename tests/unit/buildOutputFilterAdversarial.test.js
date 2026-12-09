@@ -1,7 +1,7 @@
 // Adversarial / edge-case tests for PR #1175
 // Goals: find corruption, boundary bugs, false positives, integration regressions
 import { describe, it, expect } from "vitest";
-import { autoDetectFilter } from "../../open-sse/rtk/autodetect.js";
+import { autoDetectFilter, detectFilter } from "../../open-sse/rtk/autodetect.js";
 import { buildOutput } from "../../open-sse/rtk/filters/buildOutput.js";
 import { gitDiff } from "../../open-sse/rtk/filters/gitDiff.js";
 import { gitLog } from "../../open-sse/rtk/filters/gitLog.js";
@@ -25,7 +25,8 @@ describe("PR #1175 - priority with overlapping patterns", () => {
       "+version = \"0.2.0\"",
       "   Compiling foo v0.1.0"
     ].join("\n");
-    expect(autoDetectFilter(input)).toBe(gitDiff);
+    expect(detectFilter(input)).toBe(gitDiff);
+    expect(autoDetectFilter(input)).toBeNull();
   });
 
   it("git-status (long form) wins over buildOutput", () => {
@@ -187,7 +188,7 @@ describe("PR #1175 - corruption safety", () => {
     expect(out).toContain("added 1 package ✨");
   });
 
-  it("more than 3 deprecations: keep first 3 verbatim + count rest", () => {
+  it("keeps all distinct deprecations verbatim", () => {
     const input = [
       "npm warn deprecated a@1.0.0: reason A",
       "npm warn deprecated b@1.0.0: reason B",
@@ -200,9 +201,7 @@ describe("PR #1175 - corruption safety", () => {
     expect(out).toContain("a@1.0.0");
     expect(out).toContain("b@1.0.0");
     expect(out).toContain("c@1.0.0");
-    expect(out).not.toContain("d@1.0.0");
-    expect(out).not.toContain("e@1.0.0");
-    expect(out).toContain("... +2 more deprecated packages");
+    expect(out).toBe(input);
   });
 
   it("safeApply wraps buildOutput against panics", () => {
@@ -229,18 +228,15 @@ describe("PR #1175 - integration with compressMessages", () => {
     };
   }
 
-  it("npm install output above MIN_COMPRESS_SIZE → compressed", () => {
+  it("npm install diagnostics above MIN_COMPRESS_SIZE stay intact", () => {
     const padding = "npm warn deprecated foo@1.0.0: this is a deprecation warning\n".repeat(20);
     const text = padding + "added 47 packages, and audited 48 packages in 13s\n4 vulnerabilities (2 moderate, 2 critical)\nRun `npm audit` for details.";
     expect(text.length).toBeGreaterThan(MIN_COMPRESS_SIZE);
     const body = buildBody(text);
     const stats = compressMessages(body, true);
     expect(stats).toBeTruthy();
-    expect(stats.hits.length).toBe(1);
-    expect(stats.hits[0].filter).toBe("build-output");
-    expect(stats.bytesAfter).toBeLessThan(stats.bytesBefore);
-    const compressed = body.messages[0].content[0].content;
-    expect(compressed).toContain("... +17 more deprecated packages");
+    expect(stats.hits.length).toBe(0);
+    expect(body.messages[0].content[0].content).toBe(text);
   });
 
   it("input below MIN_COMPRESS_SIZE → NOT compressed", () => {
@@ -299,7 +295,8 @@ describe("git-log priority", () => {
       "@@ -1 +1 @@",
       "+new line"
     ].join("\n");
-    expect(autoDetectFilter(input)).toBe(gitLog);
+    expect(detectFilter(input)).toBe(gitLog);
+    expect(autoDetectFilter(input)).toBeNull();
   });
 
   it("pure git diff still stays git-diff", () => {
@@ -311,7 +308,8 @@ describe("git-log priority", () => {
       "@@ -1 +1 @@",
       "+new line"
     ].join("\n");
-    expect(autoDetectFilter(input)).toBe(gitDiff);
+    expect(detectFilter(input)).toBe(gitDiff);
+    expect(autoDetectFilter(input)).toBeNull();
   });
 });
 

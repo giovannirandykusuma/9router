@@ -149,6 +149,14 @@ export function claudeToOpenAIResponse(chunk, state) {
         // transition instead (see openai-responses.js).
         state.inThinkingBlock = false;
       }
+      // Empty tool input has no input_json_delta; close it as valid JSON.
+      const toolCall = state.toolCalls?.get(chunk.index);
+      if (toolCall && toolCall.function.arguments === "") {
+        toolCall.function.arguments = "{}";
+        results.push(createChunk(state, {
+          tool_calls: [{ index: toolCall.index, id: toolCall.id, function: { arguments: "{}" } }]
+        }));
+      }
       state.textBlockStarted = false;
       state.thinkingBlockStarted = false;
       break;
