@@ -274,4 +274,3 @@ describe("buildOutput is order-preserving and keeps unrecognized lines", () => {
     expect(buildOutput(input)).toBe(input);
   });
 });
-
