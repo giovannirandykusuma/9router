@@ -11,6 +11,10 @@ export async function register() {
     const { installCustomCapsSource } = await import("@/lib/customCapsLoader.js");
     await installCustomCapsSource();
 
+    // Server-only: caps a user ticked for a custom model (upstream), read beside the fork's profiles.
+    const { installDeclaredCapsSource } = await import("open-sse/providers/customCapsOverride.js");
+    await installDeclaredCapsSource();
+
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
 

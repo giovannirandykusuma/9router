@@ -38,7 +38,7 @@ describe("OpenCode Go model catalog", () => {
       "grok-4.7", "grok-4.6", "grok-4.5", "gpt-5.6-luna", "gpt-6-luna",
       "muse-spark-1.2-contributor", "muse-spark-1.3-contributor",
       "gemini-4-argon-contributor",
-      "claude-haiku-5-5",
+      "claude-haiku-5-5", "jev-1.14",
     ]);
   });
 });
