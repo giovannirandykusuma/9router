@@ -216,9 +216,12 @@ function classifyCodexSseFrame(frame) {
     return { matched: "context_length_exceeded", message, contextOverflow: true };
   }
   // A startup rate limit (upstream 6677f5ab) rotates accounts like a capacity rejection.
-  const RATE_LIMIT_MARKERS = ["rate_limit_exceeded", "rate_limit_error"];
-  if (statuses.length > 0 && statuses.every(status => status === 429) &&
-      (RATE_LIMIT_MARKERS.includes(code) || (!code && RATE_LIMIT_MARKERS.includes(errorType)))) {
+  // Typed rate_limit_error needs no status; a bare rate_limit_exceeded code needs an explicit 429, so
+  // status-less usage_limit_reached errors keep being forwarded to the client.
+  const only429 = statuses.every(status => status === 429);
+  const typedRateLimit = errorType === "rate_limit_error" && ["", "rate_limit_exceeded"].includes(code);
+  const codedRateLimit = !errorType && code === "rate_limit_exceeded" && statuses.length > 0;
+  if (only429 && (typedRateLimit || codedRateLimit)) {
     return { matched: code || errorType, message: message || code || errorType, accountFallback: true, typed: true };
   }
   if (statuses.some(status => status !== 503)) return null;

@@ -215,3 +215,15 @@ it.each([
   expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({ error: { message: "Slow down." } });
 });
+
+it("fails over on a status-less typed rate_limit_error (upstream v0.5.131 fixture)", async () => {
+  const limited = frame("response.failed", { response: { error: {
+    type: "rate_limit_error", code: "rate_limit_exceeded", message: "Slow down.",
+  } } });
+  vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({
+    response: new Response(created + inProgress + limited, { headers: { "Content-Type": "text/event-stream" } }),
+  }));
+  const { response } = await execute({ availableAccountCount: 2 });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: { message: "Slow down." } });
+});
