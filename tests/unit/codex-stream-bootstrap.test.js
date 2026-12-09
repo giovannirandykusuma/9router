@@ -201,3 +201,17 @@ it("cancels and unlocks an in-flight bootstrap on request abort", async () => {
   expect(original.body.locked).toBe(false);
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ["rate_limit_exceeded", { type: "rate_limit_error", code: "rate_limit_exceeded" }],
+  ["rate_limit_error type only", { type: "rate_limit_error" }],
+])("fails over to another account on a startup 429 (%s)", async (_name, error) => {
+  const limited = frame("response.failed", { response: { status: 429, error: { ...error, message: "Slow down." } } });
+  upstream([created, inProgress + limited], { open: true });
+  vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({
+    response: new Response(created + inProgress + limited, { headers: { "Content-Type": "text/event-stream" } }),
+  }));
+  const { response } = await execute({ availableAccountCount: 2 });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: { message: "Slow down." } });
+});

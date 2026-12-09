@@ -39,7 +39,12 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   // credit consumed in the Codex app). The model lock only stores the old
   // resets_at, so ask the live usage endpoint before reporting the account as
   // still limited, then select again with the recovered connections.
-  if (!await recoverCodexRateLimitLocks(providerId, model)) return credentials;
+  if (!await recoverCodexRateLimitLocks(providerId, model, {
+    allowedConnectionIds: options?.allowedConnectionIds instanceof Set
+      ? options.allowedConnectionIds
+      : (Array.isArray(options?.allowedConnectionIds) ? new Set(options.allowedConnectionIds) : null),
+    authType: options?.authType,
+  })) return credentials;
   return selectProviderCredentials(provider, excludeConnectionIds, model, options);
 }
 

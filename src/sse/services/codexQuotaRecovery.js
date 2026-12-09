@@ -27,7 +27,7 @@ function buildProxyOptions(config) {
     connectionProxyUrl: config.connectionProxyUrl || "",
     connectionNoProxy: config.connectionNoProxy || "",
     vercelRelayUrl: config.vercelRelayUrl || "",
-    strictProxy: false,
+    strictProxy: config.strictProxy === true,
   };
 }
 
@@ -66,9 +66,10 @@ async function probeConnection(conn) {
  * Probe locked Codex connections and clear locks the upstream has released.
  * @param {string} providerId - resolved provider id
  * @param {string|null} model - requested model
+ * @param {{allowedConnectionIds?: Set<string>|null, authType?: string}} [options] - same selection limits as the request
  * @returns {Promise<boolean>} true when at least one connection was unlocked
  */
-export async function recoverCodexRateLimitLocks(providerId, model) {
+export async function recoverCodexRateLimitLocks(providerId, model, options = {}) {
   if (providerId !== "codex") return false;
 
   try {
@@ -78,7 +79,10 @@ export async function recoverCodexRateLimitLocks(providerId, model) {
       if (now - probedAt >= PROBE_TTL_MS) probeTimes.delete(id);
     }
 
+    const allowed = options?.allowedConnectionIds instanceof Set ? options.allowedConnectionIds : null;
     const locked = connections.filter((conn) =>
+      (!allowed || allowed.has(conn.id)) &&
+      (!options?.authType || conn.authType === options.authType) &&
       isModelLockActive(conn, model) && Number(conn.errorCode) === 429
     );
     if (locked.length === 0) return false;

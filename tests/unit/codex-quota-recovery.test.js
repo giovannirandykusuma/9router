@@ -94,6 +94,21 @@ describe("Codex usage lock recovery", () => {
     }));
   });
 
+  it("only probes connections the request may use and honors strict proxy", async () => {
+    const other = lockedConnection({ id: "codex-2" });
+    mocks.getProviderConnections.mockResolvedValue([lockedConnection(), other]);
+    mocks.resolveConnectionProxyConfig.mockResolvedValue({ strictProxy: true });
+    mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
+
+    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
+
+    await expect(recoverCodexRateLimitLocks("codex", MODEL, { allowedConnectionIds: new Set(["codex-1"]) })).resolves.toBe(true);
+    expect(mocks.getCodexUsage).toHaveBeenCalledTimes(1);
+    expect(mocks.getCodexUsage).toHaveBeenCalledWith("token", expect.objectContaining({ strictProxy: true }));
+    expect(mocks.updateProviderConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.anything());
+  });
+
   it("keeps the lock while upstream still reports the limit", async () => {
     mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
     mocks.getCodexUsage.mockResolvedValue({ limitReached: true });
