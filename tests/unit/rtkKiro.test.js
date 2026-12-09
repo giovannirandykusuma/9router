@@ -4,7 +4,7 @@ import { describe, it, expect } from "vitest";
 import { compressMessages } from "../../open-sse/rtk/index.js";
 
 describe("Kiro format RTK support", () => {
-  it("compresses tool results in Kiro conversationState.currentMessage", () => {
+  it("preserves install warnings and security diagnostics in Kiro currentMessage", () => {
     const kiroBody = {
       conversationState: {
         chatTriggerType: "MANUAL",
@@ -51,20 +51,15 @@ describe("Kiro format RTK support", () => {
       }
     };
 
+    const part = kiroBody.conversationState.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content[0];
+    const original = part.text;
     const stats = compressMessages(kiroBody, true);
 
     expect(stats).not.toBeNull();
     expect(stats.bytesBefore).toBeGreaterThan(500);
-    expect(stats.bytesAfter).toBeLessThan(stats.bytesBefore);
-    expect(stats.hits.length).toBe(1);
-    expect(stats.hits[0].filter).toBe("build-output");
-    expect(stats.hits[0].shape).toBe("kiro-tool-result");
-
-    // Verify compression happened
-    const savedBytes = stats.bytesBefore - stats.bytesAfter;
-    expect(savedBytes).toBeGreaterThan(0);
-    const savedPercent = (savedBytes / stats.bytesBefore) * 100;
-    expect(savedPercent).toBeGreaterThan(10); // At least 10% savings
+    expect(stats.bytesAfter).toBe(stats.bytesBefore);
+    expect(stats.hits).toHaveLength(0);
+    expect(part.text).toBe(original);
   });
 
   it("compresses tool results in Kiro conversationState.history", () => {
@@ -117,7 +112,7 @@ describe("Kiro format RTK support", () => {
     expect(stats.bytesAfter).toBeLessThan(stats.bytesBefore);
   });
 
-  it("handles multiple tool results across history and currentMessage", () => {
+  it("preserves warnings across history and currentMessage", () => {
     // Need >500 bytes for each tool result to trigger compression
     const deprecations1 = [];
     const deprecations2 = [];
@@ -178,8 +173,9 @@ describe("Kiro format RTK support", () => {
     const stats = compressMessages(kiroBody, true);
 
     expect(stats).not.toBeNull();
-    expect(stats.hits.length).toBe(2); // Both tool results compressed
-    expect(stats.hits.every(h => h.filter === "build-output")).toBe(true);
+    expect(stats.hits).toHaveLength(0);
+    expect(kiroBody.conversationState.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content[0].text).toBe(deprecations2.join("\n"));
+    expect(kiroBody.conversationState.history[0].userInputMessage.userInputMessageContext.toolResults[0].content[0].text).toBe(deprecations1.join("\n"));
   });
 
   it("preserves error tool results without compression", () => {
