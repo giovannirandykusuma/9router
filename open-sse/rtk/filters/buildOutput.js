@@ -1,13 +1,9 @@
 // Compress build tool output (npm, cargo, pip, maven, gradle, etc.)
 // Order-preserving and conservative: every line is kept verbatim EXCEPT
 //   - consecutive progress lines (Compiling / Downloading / pip resolve) → one count line
-//   - `npm warn deprecated` beyond the first DEPRECATION_KEEP → one count line
-//   - `npm warn` / `yarn warn` beyond the first NPM_WARN_KEEP → one count line
+// All warnings (including npm/yarn deprecations) are kept verbatim.
 //   - runs of blank lines → a single blank line
 // Unrecognized lines (test failures, stack traces, assertion diffs…) are never dropped.
-
-const DEPRECATION_KEEP = 3;
-const NPM_WARN_KEEP = 5;
 
 // Progress noise, collapsed per consecutive run of the same kind.
 const PROGRESS_KINDS = [
@@ -34,11 +30,6 @@ export function buildOutput(input) {
     runLines = [];
   };
 
-  // Overflow counters are rendered at the position of the first dropped line.
-  let deprecations = 0;
-  let deprecationSlot = -1;
-  let npmWarnings = 0;
-  let npmWarnSlot = -1;
   let prevBlank = false;
 
   for (const line of lines) {
@@ -61,30 +52,9 @@ export function buildOutput(input) {
     }
     prevBlank = false;
 
-    if (/^npm warn deprecated/i.test(trimmed)) {
-      deprecations++;
-      if (deprecations <= DEPRECATION_KEEP) out.push(line);
-      else if (deprecationSlot === -1) deprecationSlot = out.push(null) - 1;
-      continue;
-    }
-
-    if (/^(npm|yarn) warn/i.test(trimmed)) {
-      npmWarnings++;
-      if (npmWarnings <= NPM_WARN_KEEP) out.push(line);
-      else if (npmWarnSlot === -1) npmWarnSlot = out.push(null) - 1;
-      continue;
-    }
-
     out.push(line);
   }
   flushRun();
-
-  if (deprecationSlot !== -1) {
-    out[deprecationSlot] = `... +${deprecations - DEPRECATION_KEEP} more deprecated packages`;
-  }
-  if (npmWarnSlot !== -1) {
-    out[npmWarnSlot] = `... +${npmWarnings - NPM_WARN_KEEP} more warnings`;
-  }
 
   const result = out.join("\n").replace(/\n+$/, "");
   return result || input;
