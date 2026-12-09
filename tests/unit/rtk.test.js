@@ -660,6 +660,11 @@ describe("pytest filter (failure-preserving port)", () => {
     expect(out).toContain("1 error in 0.1s");
   });
 
+  it("retains diagnostics before the failure header", () => {
+    const input = makePytest().replace("collected 3 items", "collected 3 items\nWARNING: security configuration requires attention");
+    expect(pytest(input)).toContain("WARNING: security configuration requires attention");
+  });
+
   it("leaves all-pass output untouched", () => {
     const input = ["=== test session starts ===", "tests/a.py ..", "=== 2 passed in 0.1s ==="].join("\n");
     expect(pytest(input)).toBe(input);
@@ -709,6 +714,18 @@ describe("go test -json filter (failure-preserving port)", () => {
   it("drops passing-test output but keeps the counts", () => {
     const out = goTest(makeGoJson());
     expect(out).not.toContain("--- PASS: TestOK");
+  });
+
+  it("retains diagnostics emitted by passing tests and package output", () => {
+    const input = makeGoJson() + "\n" + [
+      ev({ Action: "output", Package: "example.com/proj", Test: "TestOK", Output: "WARNING: configuration requires attention\n" }),
+      ev({ Action: "output", Package: "example.com/proj", Output: "security diagnostic from package\n" }),
+      ev({ Action: "build-output", ImportPath: "example.com/proj", Output: "compiler warning\n" })
+    ].join("\n");
+    const out = goTest(input);
+    expect(out).toContain("WARNING: configuration requires attention");
+    expect(out).toContain("security diagnostic from package");
+    expect(out).toContain("compiler warning");
   });
 
   it("returns non-JSON input untouched", () => {

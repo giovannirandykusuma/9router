@@ -66,15 +66,20 @@ export function goTest(input) {
       if (event.ImportPath && typeof event.Output === "string") {
         if (!buildByImport.has(event.ImportPath)) buildByImport.set(event.ImportPath, []);
         buildByImport.get(event.ImportPath).push(event.Output.trimEnd());
+      } else {
+        residual.push(raw);
       }
       continue;
     }
-    if (event.Action === "build-fail") continue;
+    if (event.Action === "build-fail") {
+      residual.push(raw);
+      continue;
+    }
 
     const pkg = pkgFor(event.Package);
 
     if (event.Action === "output") {
-      if (typeof event.Output !== "string") continue;
+      if (typeof event.Output !== "string") { residual.push(raw); continue; }
       if (event.Test) {
         const key = `${event.Package || "unknown"}\0${event.Test}`;
         if (!outputsByTest.has(key)) outputsByTest.set(key, []);
@@ -153,6 +158,21 @@ export function goTest(input) {
     }
   }
 
+  // Passing tests, package output and successful builds can still contain
+  // diagnostics. Retain every non-structural line not emitted above.
+  for (const [key, lines] of outputsByTest) {
+    const [name, test] = key.split("\0");
+    if (packages.get(name)?.failedTests.includes(test)) continue;
+    for (const line of lines) {
+      if (!/^(=== (RUN|PAUSE|CONT)\s+|--- (PASS|SKIP): )/.test(line.trim())) residual.push(line);
+    }
+  }
+  for (const pkg of packages.values()) {
+    if (!pkg.packageFailed || pkg.fail > 0 || pkg.buildFailed) residual.push(...pkg.packageOutput);
+  }
+  for (const [name, lines] of buildByImport) {
+    if (![...packages.values()].some(pkg => pkg.buildFailed && pkg.buildImport === name)) residual.push(...lines);
+  }
   const residualText = residual.join("\n").replace(/\n+$/, "");
   if (residualText.trim()) out.push(`\n${residualText}`);
 
