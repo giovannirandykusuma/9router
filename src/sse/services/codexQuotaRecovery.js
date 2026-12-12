@@ -10,7 +10,7 @@
  */
 
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { resolveQuotaRecoveryProxy } from "./quotaRecoveryProxy.js";
 import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { getCodexUsage } from "open-sse/services/usage.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
@@ -21,21 +21,11 @@ import * as log from "../utils/logger.js";
 const PROBE_TTL_MS = 180_000;
 const probeTimes = new Map();
 
-function buildProxyOptions(config) {
-  return {
-    connectionProxyEnabled: config.connectionProxyEnabled === true,
-    connectionProxyUrl: config.connectionProxyUrl || "",
-    connectionNoProxy: config.connectionNoProxy || "",
-    vercelRelayUrl: config.vercelRelayUrl || "",
-    strictProxy: config.strictProxy === true,
-  };
-}
-
 async function probeConnection(conn) {
   let connection = conn;
   try {
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
-    const proxyOptions = buildProxyOptions(proxyConfig);
+    const proxyOptions = await resolveQuotaRecoveryProxy(connection);
+    if (!proxyOptions) return false;
 
     try {
       const refreshed = await refreshAndUpdateCredentials(connection, false, proxyOptions);

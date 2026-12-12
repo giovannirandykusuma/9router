@@ -97,14 +97,16 @@ describe("Codex usage lock recovery", () => {
   it("only probes connections the request may use and honors strict proxy", async () => {
     const other = lockedConnection({ id: "codex-2" });
     mocks.getProviderConnections.mockResolvedValue([lockedConnection(), other]);
-    mocks.resolveConnectionProxyConfig.mockResolvedValue({ strictProxy: true });
+    const proxy = { proxyPoolId: "strict-pool", strictProxy: true,
+      connectionProxyEnabled: true, connectionProxyUrl: "http://proxy.example.test:8080" };
+    mocks.resolveConnectionProxyConfig.mockResolvedValue(proxy);
     mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
 
     const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
 
     await expect(recoverCodexRateLimitLocks("codex", MODEL, { allowedConnectionIds: new Set(["codex-1"]) })).resolves.toBe(true);
     expect(mocks.getCodexUsage).toHaveBeenCalledTimes(1);
-    expect(mocks.getCodexUsage).toHaveBeenCalledWith("token", expect.objectContaining({ strictProxy: true }));
+    expect(mocks.getCodexUsage).toHaveBeenCalledWith("token", expect.objectContaining(proxy));
     expect(mocks.updateProviderConnection).toHaveBeenCalledTimes(1);
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.anything());
   });
@@ -174,4 +176,17 @@ describe("Codex usage lock recovery", () => {
       testStatus: "active",
     }));
   });
+});
+
+it.each([
+  { source: "none", proxyPoolId: "missing-pool", strictProxy: true },
+  { source: "error" },
+])("keeps the lock without a network probe when proxy resolution is $source", async (config) => {
+  mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+  mocks.resolveConnectionProxyConfig.mockResolvedValue(config);
+  const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
+  await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
+  expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+  expect(mocks.getCodexUsage).not.toHaveBeenCalled();
+  expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
 });

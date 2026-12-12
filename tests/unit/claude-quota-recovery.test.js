@@ -244,7 +244,7 @@ it("probes only allowed accounts and keeps their strict proxy on refresh and usa
   const allowed = lockedConnection({ id: "allowed", accessToken: "allowed-fixture" });
   mocks.getProviderConnections.mockResolvedValue([lockedConnection({ id: "private" }), allowed]);
   mocks.getClaudeUsage.mockResolvedValue(healthyUsage());
-  const proxy = { connectionProxyEnabled: true, strictProxy: true, connectionProxyUrl: "http://proxy.example.test:8080" };
+  const proxy = { proxyPoolId: "strict-pool", connectionProxyEnabled: true, strictProxy: true, connectionProxyUrl: "http://proxy.example.test:8080" };
   mocks.resolveConnectionProxyConfig.mockResolvedValue(proxy);
   const { recoverClaudeRateLimitLocks } = await import("@/sse/services/claudeQuotaRecovery.js");
   await expect(recoverClaudeRateLimitLocks("claude", MODEL, {
@@ -253,4 +253,17 @@ it("probes only allowed accounts and keeps their strict proxy on refresh and usa
   expect(mocks.refreshAndUpdateCredentials).toHaveBeenCalledExactlyOnceWith(allowed, false, expect.objectContaining(proxy));
   expect(mocks.getClaudeUsage).toHaveBeenCalledExactlyOnceWith("allowed-fixture", expect.objectContaining(proxy), { force: true });
   expect(mocks.updateProviderConnection).toHaveBeenCalledExactlyOnceWith("allowed", expect.any(Object));
+});
+
+it.each([
+  { source: "none", proxyPoolId: "missing-pool", strictProxy: true },
+  { source: "error" },
+])("keeps the lock without a network probe when proxy resolution is $source", async (config) => {
+  mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+  mocks.resolveConnectionProxyConfig.mockResolvedValue(config);
+  const { recoverClaudeRateLimitLocks } = await import("@/sse/services/claudeQuotaRecovery.js");
+  await expect(recoverClaudeRateLimitLocks("claude", MODEL)).resolves.toBe(false);
+  expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+  expect(mocks.getClaudeUsage).not.toHaveBeenCalled();
+  expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
 });
