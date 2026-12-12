@@ -85,8 +85,8 @@ export function reloadCustomCaps() {
 
 // Hand the reader to capabilities.js. That module is bundled into the browser
 // too, so it cannot import this file directly — the server pushes it in.
-export async function installDeclaredCapsSource() {
-  const { setDeclaredCapsSource } = await import("./capabilities.js");
-  setDeclaredCapsSource({ getDeclaredCaps });
+export async function installCustomCapsSource() {
+  const { setCustomCapsSource } = await import("./capabilities.js");
+  setCustomCapsSource({ getDeclaredCaps });
   await refresh();
 }

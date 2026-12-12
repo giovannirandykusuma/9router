@@ -57,7 +57,7 @@ describe("combo presets", () => {
     });
     expect(byName.haiku).toEqual({
       name: "haiku",
-      models: ["cc/claude-haiku-4-5-20251001"],
+      models: ["cc/claude-haiku-5-5"],
     });
     expect(byName.fable).toEqual({
       name: "fable",

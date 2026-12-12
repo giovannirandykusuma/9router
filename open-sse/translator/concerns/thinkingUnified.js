@@ -5,7 +5,6 @@
 import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 import { getThinkingLevels } from "../../providers/thinkingLevels.js";
 import { PROVIDERS } from "../../providers/index.js";
-import { getCustomCapsEntry, resolveThinkingWireFormat } from "../../providers/customCaps.js";
 import { LEVEL_TO_BUDGET, budgetToLevel, effortToBudget, effortToThinkingLevel } from "./thinking.js";
 
 // Map a target wire-format to its native thinking format (when capability has none).
@@ -127,56 +126,31 @@ function openAIThinkingDisplay(body) {
 }
 
 const NATIVE_ONLY_FORMATS = new Set(["gemini-level", "gemini-budget", "claude-budget", "claude-adaptive", "kiro"]);
-// Saved profiles may select only shapes accepted by their outbound transport.
-// Chat keeps existing model-specific extensions, except on known native-only wires.
-const PROFILE_NATIVE_FORMATS = {
-  "openai-responses": ["openai-responses"],
-  "openai-response": ["openai-responses"],
-  claude: ["claude-budget", "claude-adaptive"],
-  gemini: ["gemini-budget", "gemini-level"],
-  "gemini-cli": ["gemini-budget", "gemini-level"],
-  vertex: ["gemini-budget", "gemini-level"],
-  antigravity: ["gemini-budget", "gemini-level"],
-  kiro: ["kiro"],
-};
 
 // Self-hosted gateways (vLLM/SGLang) validate thinking.budget_tokens; first-party
 // DeepSeek ignores it. Only dynamic compat nodes opt into the passthrough.
 const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("openai-compatible-");
 
-function isCompatibleChat(targetFormat, provider) {
-  return targetFormat === "openai" && isOpenAICompatibleNode(provider);
-}
-
-function resolveFormat(targetFormat, provider, detectedFormat, customFormat, hasCustomCaps) {
+function resolveFormat(targetFormat, model, provider) {
   if (targetFormat === "commandcode") return "commandcode";
-  if (customFormat === "none") return customFormat;
-  // A transport's declared shape wins over both profiles and model detection.
-  // Strict /responses upstreams reject Chat-shaped reasoning_effort and thinking:{type}.
+  // A multi-endpoint provider can declare, per transports[] entry, the thinking shape that
+  // endpoint accepts. It wins over the model's thinkingFormat, which describes the Chat wire:
+  // strict /responses upstreams (Meta, OpenCode Go) reject Chat-shaped reasoning_effort /
+  // thinking:{type} and need reasoning:{effort,summary} instead.
   const transportFmt = provider
     ? PROVIDERS[provider]?.transports?.find((t) => t.format === targetFormat)?.thinkingFormat
     : null;
   if (transportFmt) return transportFmt;
   const providerFmt = provider ? PROVIDERS[provider]?.thinkingFormat : null;
-  if (hasCustomCaps) {
-    const effectiveFormat = customFormat || providerFmt || detectedFormat;
-    const nativeFormats = PROFILE_NATIVE_FORMATS[targetFormat];
-    if (nativeFormats) return nativeFormats.includes(effectiveFormat) ? effectiveFormat : nativeFormats[0];
-    if (isCompatibleChat(targetFormat, provider)) {
-      if (!effectiveFormat || NATIVE_ONLY_FORMATS.has(effectiveFormat) || effectiveFormat === "openai-responses") return "openai";
-      return effectiveFormat;
-    }
-    return FORMAT_TO_NATIVE[targetFormat] || "openai";
-  }
-  // Preserve the existing provider and catalog behavior when no profile is saved.
   if (providerFmt) return providerFmt;
+  const caps = getCapabilitiesForModel(provider, model);
   if (targetFormat === "antigravity") {
-    if (detectedFormat === "claude-adaptive") return "gemini-level";
-    if (detectedFormat === "claude-budget") return "gemini-budget";
+    if (caps.thinkingFormat === "claude-adaptive") return "gemini-level";
+    if (caps.thinkingFormat === "claude-budget") return "gemini-budget";
   }
-  const openAIWire = targetFormat === "openai" || targetFormat === "openai-responses";
-  if (detectedFormat && !(openAIWire && NATIVE_ONLY_FORMATS.has(detectedFormat))) {
-    return detectedFormat;
+  const isOpenAIWire = targetFormat === "openai" || targetFormat === "openai-responses";
+  if (caps.thinkingFormat && !(isOpenAIWire && NATIVE_ONLY_FORMATS.has(caps.thinkingFormat))) {
+    return caps.thinkingFormat;
   }
   return FORMAT_TO_NATIVE[targetFormat] || "openai";
 }
@@ -282,24 +256,13 @@ function ensureGeminiOutputFloor(body, floor, caps) {
 }
 
 // Strip every known thinking field from a body (used before re-applying / when unsupported).
-// stripKwargs: also drop chat_template_kwargs.enable_thinking (vllm wire). Only for models
-// with a custom caps entry, so a client's own kwargs elsewhere still pass through untouched.
-function stripChatThinking(body, stripKwargs) {
-  const kw = body.chat_template_kwargs;
-  if (stripKwargs && kw && typeof kw === "object" && !Array.isArray(kw)) {
-    delete kw.enable_thinking;
-    if (Object.keys(kw).length === 0) delete body.chat_template_kwargs;
-  }
-  delete body.enable_thinking;
-  delete body.thinking_budget;
-}
-
-function stripAll(body, stripKwargs = false) {
-  stripChatThinking(body, stripKwargs);
+function stripAll(body) {
   delete body.thinking;
   delete body.reasoning_effort;
   delete body.reasoning;
   delete body.thinkingConfig;
+  delete body.enable_thinking;
+  delete body.thinking_budget;
   delete body.output_config;
   if (body.generationConfig) delete body.generationConfig.thinkingConfig;
   if (body.request?.generationConfig) delete body.request.generationConfig.thinkingConfig;
@@ -468,22 +431,6 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       if (level) body.reasoning_effort = level;
       break;
     }
-    case "vllm": {
-      // vLLM chat templates (Qwen3 etc.) read chat_template_kwargs.enable_thinking;
-      // a top-level enable_thinking is ignored there, so never emit it.
-      const kw = body.chat_template_kwargs && typeof body.chat_template_kwargs === "object" && !Array.isArray(body.chat_template_kwargs)
-        ? { ...body.chat_template_kwargs }
-        : {};
-      if (none && canDisable) { kw.enable_thinking = false; body.chat_template_kwargs = kw; break; }
-      kw.enable_thinking = true;
-      body.chat_template_kwargs = kw;
-      const budget = toBudget(eff, caps.thinkingRange);
-      if (Number.isFinite(budget) && budget > 0) body.thinking_budget = budget;
-      break;
-    }
-    case "none":
-      // Admin chose to never send thinking fields (already stripped).
-      break;
     case "kiro":
       // Kiro thinking handled via system-tag injection in openai-to-kiro.js; no body field here.
       break;
@@ -520,30 +467,21 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   const cfg = override || intent || extractThinking(body);
   const caps = getCapabilitiesForModel(provider, cleanModel);
 
-  const hasCustomCaps = getCustomCapsEntry(provider, cleanModel) !== null;
-
   // Model cannot reason → strip any stray thinking fields.
   if (!caps.reasoning) {
-    stripAll(body, hasCustomCaps);
+    stripAll(body);
     return body;
   }
-  const customFormat = hasCustomCaps ? resolveThinkingWireFormat(provider, cleanModel) : null;
-  if (!cfg) {
-    if (customFormat === "none") stripAll(body, true);
-    else if (hasCustomCaps && !isCompatibleChat(targetFormat, provider)) stripChatThinking(body, true);
-    return body;
-  }
+  if (!cfg) return body;
 
-  const fmt = resolveFormat(targetFormat, provider, caps.thinkingFormat, customFormat, hasCustomCaps);
+  const fmt = resolveFormat(targetFormat, cleanModel, provider);
   const supportedLevels = getThinkingLevels(provider, cleanModel);
   // Anthropic's `display` (summarized | omitted) decides whether thinking text
   // comes back at all; keep what the client asked for instead of resetting it.
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
-  // Some adaptive models accept disabled thinking only at a subset of effort
-  // levels. Keep an explicit off preference there; higher effort must adapt.
   const disabled = body.thinking?.type === "disabled";
-  stripAll(body, hasCustomCaps);
+  stripAll(body);
   applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider));
   if (disabled && caps.thinkingOffEffortLevels?.includes(body.output_config?.effort)) {
     body.thinking = { type: "disabled" };

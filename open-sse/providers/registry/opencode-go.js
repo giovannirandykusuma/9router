@@ -1,3 +1,5 @@
+import { OPENCODE_CONSOLE_OAUTH } from "../shared.js";
+
 export default {
   id: "opencode-go",
   priority: 210,
@@ -13,11 +15,14 @@ export default {
     textIcon: "OC",
     website: "https://opencode.ai/auth",
     notice: {
-      text: "OpenCode Go subscription: $5/mo (then 10/mo). Access to Kimi, GLM, Qwen, MiMo, MiniMax models.",
+      text: "OpenCode Go subscription: $5/mo (then 10/mo). Sign in with your OpenCode Console account or paste an API key.",
       apiKeyUrl: "https://opencode.ai/auth",
     },
   },
   category: "apikey",
+  authModes: ["oauth", "apikey"],
+  hasOAuth: true,
+  oauth: OPENCODE_CONSOLE_OAUTH,
   transport: {
     baseUrl: "https://opencode.ai/inference/go/openai/v1/chat/completions",
     headers: {},
@@ -37,11 +42,6 @@ export default {
     // 503 "Endpoint is unavailable" (probed live on deepseek-v4.1-flash); it accepts the nested
     // reasoning:{effort,summary} for every model it serves (deepseek-v4*, gpt-*-luna, grok-4.*).
     { format: "openai-responses", baseUrl: "https://opencode.ai/inference/go/openai/v1/responses", auth: { combined: true, header: "Authorization", scheme: "bearer" }, thinkingFormat: "openai-responses" },
-    // Gemini-native lane (fork): Gemini 4 Argon is served only on
-    // /inference/go/v1/models/{model}:generateContent — the zen chat/messages/responses
-    // endpoints answer "ModelProtocolUnsupported". The executor appends the
-    // :generateContent / :streamGenerateContent?alt=sse suffix per request.
-    { format: "gemini", baseUrl: "https://opencode.ai/inference/go/v1/models", auth: { combined: true, header: "x-goog-api-key", scheme: "raw" } },
   ],
   // supportedFormats follow the endpoint table in https://opencode.ai/docs/go/
   models: [
@@ -91,8 +91,6 @@ export default {
     { id: "gpt-6-luna", name: "GPT 6 Luna", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] },
     { id: "muse-spark-1.2-contributor", name: "Muse Spark 1.2 Contributor", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] },
     { id: "muse-spark-1.3-contributor", name: "Muse Spark 1.3 Contributor", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] },
-    // Gemini-native only (fork): see the "gemini" transport above.
-    { id: "gemini-4-argon-contributor", name: "Gemini 4 Argon Contributor", targetFormat: "gemini", supportedFormats: ["gemini"] },
     // Served by /inference/go/anthropic/v1/messages only: /chat/completions answers
     // "ModelProtocolUnsupported". Declaring targetFormat lets clients on the OpenAI
     // wire translate to Claude and land on the matched transport (chatCore guard).

@@ -5,9 +5,9 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { RequestLogger, CardSkeleton, SegmentedControl } from "@/shared/components";
 import UsageStats from "@/shared/components/UsageStats";
 import dynamic from "next/dynamic";
-const UsageReports = dynamic(() => import("@/shared/components/UsageReports"), { ssr: false });
 import RequestDetailsTab from "./components/RequestDetailsTab";
-import ApiKeyLimitsCard from "./components/ApiKeyLimitsCard";
+
+const UsageReports = dynamic(() => import("@/shared/components/UsageReports"), { ssr: false });
 
 const PERIODS = [
   { value: "today", label: "Today" },
@@ -74,7 +74,6 @@ function UsageContent() {
           <UsageStats period={period} setPeriod={setPeriod} hidePeriodSelector />
         </Suspense>
       )}
-      {activeTab === "overview" && <ApiKeyLimitsCard />}
       {activeTab === "logs" && <RequestLogger />}
       {activeTab === "details" && <RequestDetailsTab />}
       {activeTab === "reports" && <UsageReports />}

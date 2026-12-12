@@ -241,6 +241,7 @@ export async function handleVideoGet(request, requestId) {
   const provider = await resolveGetProvider(request, preferredConnectionId);
 
   const keyAccess = await getKeyAccessContext(request);
+  if (keyAccess?.denied) return keyAccess.denied;
   // Polls have no trustworthy model identity. Until jobs have persisted ownership,
   // model/combo-restricted keys cannot authorize this operation. Empty policies
   // also deny; provider/account-only policies can be checked against credentials.

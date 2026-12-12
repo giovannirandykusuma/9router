@@ -77,7 +77,7 @@ export async function GET() {
           reasoning: c.reasoning,
           contextWindow: c.contextWindow,
           maxOutput: c.maxOutput,
-          ...(m.capsProfile ? {} : (m.caps || {})),
+          ...(m.caps || {}),
         },
       });
     }

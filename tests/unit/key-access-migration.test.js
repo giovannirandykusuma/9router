@@ -51,7 +51,7 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     const { db, adapter } = await boot();
 
     const cols = adapter.all(`PRAGMA table_info(apiKeys)`).map((c) => c.name);
-    expect(cols).toEqual(expect.arrayContaining(["accessRestricted", "accessAllow"]));
+    expect(cols).toEqual(expect.arrayContaining(["accessRestricted", "accessAllow", "note"]));
 
     const keys = await db.getApiKeys();
     expect(keys.map((k) => [k.id, k.name, k.isActive, k.access])).toEqual([
@@ -114,4 +114,45 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     // The failed import rolled back: the previous rows are still there.
     expect((await db.getApiKeys()).length).toBe(2);
   });
+});
+
+it("migrates a v4 fork database without changing keys, policies, or MCP rows", async () => {
+  const { TABLES, buildCreateTableSql } = await import("@/lib/db/schema.js");
+  fs.mkdirSync(path.join(tempDir, "db"), { recursive: true });
+  const sqlite = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+  const newColumns = ["note", "limitType", "limitValue", "limitReset", "expiresAt"];
+  const columns = Object.fromEntries(Object.entries(TABLES.apiKeys.columns)
+    .filter(([name]) => !newColumns.includes(name)));
+  const mcpTables = ["mcpInstances", "mcpGatewayKeys", "mcpKeyGrants"];
+  sqlite.exec(buildCreateTableSql("_meta", TABLES._meta));
+  sqlite.exec("INSERT INTO _meta VALUES ('schemaVersion','4'),('backupSchemaVersion','4')");
+  sqlite.exec(buildCreateTableSql("apiKeys", { ...TABLES.apiKeys, columns }));
+  for (const table of mcpTables) sqlite.exec(buildCreateTableSql(table, TABLES[table]));
+  const policy = { restricted: true, allow: ["Main", "cx/gpt-5"], allowedProviders: ["codex"], allowedConnections: ["codex-1"] };
+  const { restricted, ...allow } = policy;
+  const keys = sqlite.prepare(`INSERT INTO apiKeys (id, key, createdAt, isActive, accessRestricted, accessAllow, rpmLimit, monthlyBudget)
+    VALUES (?, ?, '2026-10-15T00:00:00.000Z', ?, ?, ?, ?, ?)`);
+  keys.run("scoped", "sk-fixture-scoped", 1, Number(restricted), JSON.stringify(allow), 60, 10);
+  keys.run("legacy", "sk-fixture-legacy", 0, 1, '["Main"]', null, null);
+  keys.run("plain", "sk-fixture-plain", 1, 0, null, null, null);
+  keys.run("corrupt", "sk-fixture-corrupt", 1, 1, '{"allow":[],"allowedConnections":true}', null, null);
+  sqlite.exec(`INSERT INTO mcpInstances(id, slug, kind, transport, url, createdAt) VALUES ('i1','fixture','remote','streamable-http','https://example.test/mcp','2026-10-15');
+    INSERT INTO mcpGatewayKeys(id, name, key, createdAt) VALUES ('m1','fixture-key','mcp-fixture','2026-10-15');
+    INSERT INTO mcpKeyGrants VALUES ('m1','i1','["fixture-tool"]');`);
+  const tables = ["apiKeys", ...mcpTables];
+  const rows = Object.fromEntries(tables.map((table) => [table, sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row }))]));
+  sqlite.close();
+
+  const { db, adapter } = await boot();
+  expect(adapter.get("SELECT value FROM _meta WHERE key = 'schemaVersion'").value).toBe("5");
+  const newFields = Object.fromEntries(newColumns.map((name) => [name, null]));
+  for (const table of tables) {
+    const expected = table === "apiKeys" ? rows[table].map((row) => ({ ...row, ...newFields })) : rows[table];
+    expect(adapter.all(`SELECT * FROM ${table} ORDER BY rowid`)).toEqual(expected);
+  }
+  expect(await db.getApiKeyById("scoped")).toMatchObject({ access: policy, rpmLimit: 60, limit: null, expiresAt: null });
+  expect((await db.getApiKeyById("legacy")).access).toEqual({ restricted: true, allow: ["Main"] });
+  expect((await db.getApiKeyById("plain")).access).toEqual({ restricted: false, allow: [] });
+  expect((await db.getApiKeyById("corrupt")).access).toEqual({ restricted: true, allow: [] });
+  expect(await db.validateApiKey("sk-fixture-legacy")).toBe(false);
 });

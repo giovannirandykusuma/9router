@@ -142,6 +142,7 @@ describe("Codex fast tier and capacity handling", () => {
       message: null,
       accountFallback: false,
       contextOverflow: false,
+      startupOverload: false,
       replacementBody: null,
     });
   });

@@ -47,20 +47,20 @@ describe("editable pricing API remains scalar with built-in Haiku tiers", () => 
     data.openai = { "test-custom-model": { input: 2, output: 3 } };
     expect((await patch(data)).status).toBe(200);
     const internal = await db.getPricingForModel("claude", model);
-    expect(internal.contextTiers).toHaveLength(1);
+    expect(internal.long_context).toMatchObject({ threshold: 100000 });
     expect(pricing.calculateCostFromTokens({ prompt_tokens: 100001, completion_tokens: 1000 }, internal)).toBeCloseTo(0.0525005, 9);
     const { getAdapter } = await import("@/lib/db/driver.js");
     const row = (await getAdapter()).get("SELECT value FROM kv WHERE scope = 'pricing' AND key = ?", ["claude"]);
     expect(JSON.parse(row?.value || "{}")).not.toHaveProperty(model);
     expectScalarRates(data);
-    expect(data.claude[model]).not.toHaveProperty("contextTiers");
+    expect(data.claude[model]).not.toHaveProperty("long_context");
   });
 
   it("keeps defaults and the modal's failure fallback payload saveable", async () => {
     const defaults = pricing.getDefaultPricing();
     expectScalarRates(defaults);
     expect((await patch(defaults)).status).toBe(200);
-    expect((await db.getPricingForModel("claude", model)).contextTiers).toHaveLength(1);
+    expect((await db.getPricingForModel("claude", model)).long_context).toMatchObject({ threshold: 100000 });
     const response = await api.GET_DEFAULTS();
     expect(response.status).toBe(200);
     expectScalarRates(await response.json());
@@ -72,16 +72,16 @@ describe("editable pricing API remains scalar with built-in Haiku tiers", () => 
     expect(response.status).toBe(200);
     expectScalarRates(data);
     const internal = await db.getPricingForModel("claude", model);
-    expect(internal.contextTiers).toHaveLength(1);
+    expect(internal.long_context).toMatchObject({ threshold: 100000 });
     expect(pricing.calculateCostFromTokens({ prompt_tokens: 100001, completion_tokens: 1000 }, internal)).toBeCloseTo(0.0525005, 9);
     expect((await patch(data)).status).toBe(200);
-    expect((await db.getPricingForModel("claude", model)).contextTiers).toHaveLength(1);
+    expect((await db.getPricingForModel("claude", model)).long_context).toMatchObject({ threshold: 100000 });
   });
 
   it("leaves partial unchanged base updates built-in, but accepts zero as an explicit override", async () => {
     await api.DELETE(new Request("http://localhost/api/pricing"));
     expect((await patch({ claude: { [model]: { input: 0.1 } } })).status).toBe(200);
-    expect((await db.getPricingForModel("claude", model)).contextTiers).toHaveLength(1);
+    expect((await db.getPricingForModel("claude", model)).long_context).toMatchObject({ threshold: 100000 });
     expect((await patch({ claude: { [model]: { input: 0, output: 0 } } })).status).toBe(200);
     expect(await db.getPricingForModel("claude", model)).toEqual({ input: 0, output: 0 });
   });
@@ -93,7 +93,7 @@ describe("editable pricing API remains scalar with built-in Haiku tiers", () => 
     data.openai = { "another-custom-model": { input: 4, output: 6 } };
     expect((await patch(data)).status).toBe(200);
     expect(await db.getPricingForModel("claude", model)).toEqual(flat);
-    expect((await db.getPricingForModel("claude", model)).contextTiers).toBeUndefined();
+    expect((await db.getPricingForModel("claude", model)).long_context).toBeUndefined();
   });
 
   it.each([`?provider=claude&model=${model}`, "?provider=claude"])("restores tiered defaults for scoped reset %s", async (query) => {
@@ -101,11 +101,11 @@ describe("editable pricing API remains scalar with built-in Haiku tiers", () => 
     const response = await api.DELETE(new Request(`http://localhost/api/pricing${query}`));
     expect(response.status).toBe(200);
     expectScalarRates(await response.json());
-    expect((await db.getPricingForModel("claude", model)).contextTiers).toHaveLength(1);
+    expect((await db.getPricingForModel("claude", model)).long_context).toMatchObject({ threshold: 100000 });
   });
 
   it("continues rejecting client-supplied tiers and honoring explicit flat overrides", async () => {
-    expect((await patch({ claude: { [model]: { input: 2, contextTiers: [{ above: 100000, input: 5 }] } } })).status).toBe(400);
+    expect((await patch({ claude: { [model]: { input: 2, long_context: { threshold: 100000, input: 5 } } } })).status).toBe(400);
     const saved = await patch({ claude: { [model]: { input: 2, output: 3 } } });
     expect(saved.status).toBe(200);
     expectScalarRates(await saved.json());

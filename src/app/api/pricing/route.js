@@ -79,7 +79,7 @@ export async function PATCH(request) {
     for (const [provider, models] of Object.entries(body)) {
       for (const [model, rates] of Object.entries(models)) {
         const effective = await getPricingForModel(provider, model);
-        if (!effective?.contextTiers) continue;
+        if (!effective?.long_context) continue;
         const base = serializeEditablePricing({ [provider]: { [model]: effective } })[provider][model];
         if (Object.entries(rates).every(([field, value]) => base[field] === value)) {
           delete models[model];

@@ -13,7 +13,7 @@
 //     node:fs because the dashboard bundles it into the browser too.
 //   • the caps the user declared for a custom model — "Add custom model" saves a
 //     checkbox per capability next to the model. They live in the database, so
-//     the server installs that reader via setDeclaredCapsSource() as well.
+//     the server installs that reader via setCustomCapsSource() as well.
 //   • visionPatterns.js — name-based vision detection, last resort so a model
 //     nobody has catalogued yet still accepts images.
 // Modalities only ever turn a capability ON. Limits from the catalog overlay
@@ -41,7 +41,6 @@
 import { matchPattern } from "./pricing.js";
 import { looksLikeVisionModel } from "./visionPatterns.js";
 import { resolveProviderAlias } from "../services/model.js";
-import { getCustomCapsEntry, applyCustomProfile } from "./customCaps.js";
 
 /**
  * Safe floor — every resolved result is merged over this so consumers
@@ -267,6 +266,9 @@ export const PROVIDER_CAPABILITIES = {
     // Haiku 5.5 defaults to adaptive/medium; disabled is accepted only through high.
     "claude-haiku-5-5": { vision: true, pdf: true, reasoning: true, search: true, thinkingFormat: "claude-adaptive", contextWindow: 1000000, maxOutput: 128000, thinkingCanDisable: true, forcedToolChoice: true, thinkingDefaultEffort: "medium", thinkingOffEffortLevels: ["low", "medium", "high"] },
   },
+  minimax: {
+    "MiniMax-M4": { tools: true, vision: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 262144 },
+  },
   // Native /v1/models resolves latest to Large 4 (2026-11-13); older Large IDs and resellers keep their own limits.
   "mistral": {
     "mistral-large-latest": { vision: true, contextWindow: 1048576 },
@@ -336,6 +338,10 @@ export const PROVIDER_CAPABILITIES = {
   // deepseek-v4.1-flash-free: the backend rejects requests above ~330k prompt
   // tokens (issue #5097). Cap the published context window at 330000 so clients
   // (VS Code Copilot etc.) compact correctly instead of hard-failing mid-session.
+  // The unversioned alias tracks the newest Flash-Lite (3.5 today), which only *gemini* would match (no thinking)
+  "google-ai-plan": {
+    "gemini-flash-lite-latest": { vision: true, audioInput: true, videoInput: true, reasoning: true, search: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 },
+  },
   "opencode": {
     "mimo-v2.6-flash-free": { vision: true, audioInput: true, videoInput: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1048576, maxOutput: 131072 },
     "deepseek-v4.1-flash-free": { vision: true, reasoning: true, thinkingFormat: "deepseek", contextWindow: 330000, maxOutput: 128000 },
@@ -545,6 +551,7 @@ PROVIDER_CAPABILITIES.cx = PROVIDER_CAPABILITIES.codex;
 PROVIDER_CAPABILITIES.dv = PROVIDER_CAPABILITIES["devin-cli"];
 PROVIDER_CAPABILITIES.devin = PROVIDER_CAPABILITIES["devin-cli"];
 // The global mcode site serves the same catalog — share the capability table.
+PROVIDER_CAPABILITIES["minimax-cn"] = PROVIDER_CAPABILITIES.minimax;
 PROVIDER_CAPABILITIES["minimax-code-global"] = PROVIDER_CAPABILITIES["minimax-code"];
 // SenseNova intl: limits from token.sensenova.ai/v1/models (context_length 262144,
 // max_output_length 65536, text+image in, reasoning) — below the CN 1M window, so
@@ -865,14 +872,14 @@ let customCapsSource = null;
  * Install the custom-model declared-caps reader (server only).
  * @param {{ getDeclaredCaps: (provider: string, model: string) => object|null } | null} source
  */
-export function setDeclaredCapsSource(source) {
+export function setCustomCapsSource(source) {
   customCapsSource = source;
-  if (typeof globalThis !== "undefined") globalThis.__9rDeclaredCapsSource = source;
+  if (typeof globalThis !== "undefined") globalThis.__9rCustomCapsSource = source;
 }
 
-function getDeclaredCapsSource() {
+function getCustomCapsSource() {
   if (typeof globalThis === "undefined") return customCapsSource;
-  return globalThis.__9rDeclaredCapsSource || null;
+  return globalThis.__9rCustomCapsSource || null;
 }
 
 // Apply the synced catalog, the declared caps and the name heuristic on top of a
@@ -901,7 +908,7 @@ function refine(base, catalogProvider, model, provider) {
   // A custom model's id says nothing about what its endpoint accepts. What the
   // user ticked for it only ever turns a capability on: an explicit true is the
   // declaration, and only booleans the result already carries can flip.
-  const declared = getDeclaredCapsSource()?.getDeclaredCaps(provider, model);
+  const declared = getCustomCapsSource()?.getDeclaredCaps(provider, model);
   if (declared) {
     for (const key of Object.keys(declared)) {
       if (typeof result[key] === "boolean") result[key] = true;
@@ -1039,12 +1046,10 @@ function resolveCapabilitiesForModel(provider, model, catalogProvider = provider
   return refine(null, catalogProvider, model, provider);
 }
 
-/** Resolve catalog capabilities, a compatible custom profile, then the exact context override. */
+/** Resolve catalog capabilities, then the exact context override. */
 export function getCapabilitiesForModel(provider, model, catalogProvider = provider) {
   const detected = resolveCapabilitiesForModel(provider, model, catalogProvider);
-  const custom = model ? getCustomCapsEntry(provider, model) : null;
-  const caps = custom ? applyCustomProfile(detected, custom, DEFAULT_CAPABILITIES) : detected;
-  return applyContextWindowOverride(caps, provider, model);
+  return applyContextWindowOverride(detected, provider, model);
 }
 
 // Gemini 4 (Hydrogen/Carbon/Argon) drops sampling params and requires functionResponse-last merged user turns.

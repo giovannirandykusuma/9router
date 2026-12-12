@@ -8,7 +8,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 // Independent allowlists: provider + account + model/combo, intersected by the
 // engine. Keep missing account IDs visible so deleting an account cannot
 // silently change a specific-account policy into all accounts.
-export default function KeyAccessControls({ apiKey, onChange, onRequestRestrict }) {
+export default function KeyAccessControls({ apiKey, onChange, onRequestRestrict, inline = false }) {
   const access = apiKey.access || { restricted: false, allow: [] };
   const { restricted = false, allow = [], allowedProviders = [], allowedConnections = [] } = access;
   const [showPicker, setShowPicker] = useState(false);
@@ -47,7 +47,7 @@ export default function KeyAccessControls({ apiKey, onChange, onRequestRestrict 
   const missing = allowedConnections.filter((id) => !connections.some((c) => c.id === id));
   const empty = !allow.length && !allowedProviders.length && !allowedConnections.length;
   return (
-    <div className="space-y-3">
+    <div className={inline ? "basis-full space-y-3" : "mt-2 space-y-3"} data-testid="key-access">
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs text-text-muted">Restrict access</span>
         <Toggle checked={restricted} size="sm" onChange={() => restricted
@@ -87,7 +87,7 @@ export default function KeyAccessControls({ apiKey, onChange, onRequestRestrict 
             <span className="text-xs font-medium text-text-muted">Models &amp; combos {allow.length ? `(${allow.length})` : "(all within provider/account scope)"}</span>
             <div className="flex flex-wrap gap-1.5">
               {allow.map((entry) => (
-                <span key={entry} className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-0.5 text-xs font-mono">
+                <span key={entry} className="inline-flex items-center gap-1 rounded-xl border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-xs font-mono">
                   {entry}
                   <button type="button" aria-label={`Remove ${entry}`} onClick={() => update({ allow: allow.filter((v) => v !== entry) })} className="text-text-muted hover:text-red-500">×</button>
                 </span>
@@ -116,4 +116,5 @@ KeyAccessControls.propTypes = {
   apiKey: PropTypes.object.isRequired,
   onChange: PropTypes.func.isRequired,
   onRequestRestrict: PropTypes.func.isRequired,
+  inline: PropTypes.bool,
 };

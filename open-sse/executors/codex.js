@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { BaseExecutor } from "./base.js";
 import { CODEX_DEFAULT_INSTRUCTIONS } from "../config/codexInstructions.js";
 import { PROVIDERS } from "../config/providers.js";
@@ -14,22 +13,27 @@ import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/
 import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
+import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
+import { errorResponse } from "../utils/error.js";
 
-import {
-  CODEX_SSE_PEEK_BYTES,
-  CODEX_SSE_BOOTSTRAP_MAX_EVENTS,
-  CODEX_SSE_BOOTSTRAP_TIMEOUT_MS,
-  CODEX_SSE_HANDSHAKE_EVENT_TYPES,
-} from "../config/codexConstants.js";
-import { RESPONSES_EVENT } from "../translator/schema/streamEvents.js";
-
+// SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
 const CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS = ["selected model is at capacity", "model_at_capacity"];
-const CODEX_SSE_CONTEXT_OVERFLOW_PATTERNS = [
-  "exceeds the context window",
-  "maximum context length",
-  "context_length_exceeded",
+// Handshake events carry no generated output. Holding them keeps the downstream response
+// uncommitted so an overload rejection inside the 200 stream can fail over to another account.
+// Codex sends `response.metadata` (moderation metadata) between response.in_progress and an
+// in-stream server_is_overloaded error; treating it as output committed an empty 200.
+const CODEX_SSE_HANDSHAKE_EVENT_TYPES = new Set([
+  "response.created", "response.in_progress", "response.metadata", "codex.rate_limits", "codex.response.metadata",
+]);
+const CODEX_SSE_BOOTSTRAP_MAX_EVENTS = 16;
+const CODEX_SSE_USER_OUTPUT_PATTERNS = [
+  "event: response.output_text.delta",
+  "event: response.function_call_arguments.delta",
+  '"type":"response.output_text.delta"',
+  '"type":"response.function_call_arguments.delta"',
 ];
+const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
 function isCodexResponsesLiteModel(model) {
   const baseId = String(model || "").replace(/\([^()]+\)\s*$/, "");
@@ -84,8 +88,7 @@ function stripStoredItemReferences(body, preserveLitePrefix = false) {
 function normalizeCodexTools(body) {
   if (!Array.isArray(body.tools)) return;
   const validNames = new Set();
-  // Codex's schema validator has no Unicode property escapes; a `pattern`
-  // carrying `\p{...}` 400s the whole request on every account (#3922).
+  // Unsupported schema constraints cause a 400 on every Codex account (#3922, #6040).
   const patternStats = { removed: 0 };
   body.tools = body.tools.filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
@@ -115,8 +118,6 @@ function normalizeCodexTools(body) {
     const parameters = (tool.parameters && typeof tool.parameters === "object" && !Array.isArray(tool.parameters))
       ? tool.parameters
       : (fn?.parameters && typeof fn.parameters === "object" && !Array.isArray(fn.parameters) ? fn.parameters : { type: "object", properties: {} });
-    // Preserve strict before rebuilding the declaration. Nested Chat tools
-    // default to non-strict; native Responses tools keep their own default.
     const strict = tool.strict !== undefined ? tool.strict : (fn ? (fn.strict ?? false) : undefined);
     for (const k of Object.keys(tool)) delete tool[k];
     tool.type = "function";
@@ -128,7 +129,7 @@ function normalizeCodexTools(body) {
     return true;
   });
   if (patternStats.removed > 0) {
-    dbg("CODEX", `stripped ${patternStats.removed} unsupported tool schema pattern(s)`);
+    dbg("CODEX", `stripped ${patternStats.removed} unsupported tool schema constraint(s)`);
   }
   // Drop tool_choice if it references an unknown function name
   if (body.tool_choice && typeof body.tool_choice === "object" && !Array.isArray(body.tool_choice)) {
@@ -159,84 +160,122 @@ function normalizeReasoningEffort(model, value) {
   return value;
 }
 
-// Carry an unfinished frame (including a split CRLF) across upstream chunks.
-function splitSseFrames(state, decoded, done) {
-  const text = state.pending + decoded;
-  const tailCr = !done && text.endsWith("\r") ? "\r" : "";
-  const body = tailCr ? text.slice(0, -1) : text;
-  const frames = body.replace(/\r\n?/g, "\n").split("\n\n");
-  state.pending = done ? "" : frames.pop() + tailCr;
-  return frames;
-}
-
-function overloadMatch(marker) {
-  if (CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(marker)) return { matched: marker, accountFallback: true };
-  return CODEX_SSE_RETRY_PATTERNS.includes(marker) ? { matched: marker } : null;
-}
-
-// Return a handshake (keep reading), a recognized failure, or null (release the stream).
-function classifyCodexSseFrame(frame) {
-  let eventType;
-  const dataLines = [];
-  for (const line of frame.split("\n")) {
-    if (line.startsWith("event:")) eventType = line.slice(6).trim();
-    if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+function findNestedMessage(value, depth = 0) {
+  if (!value || depth > 6 || typeof value === "string") return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findNestedMessage(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
   }
-  if (!dataLines.length) return { handshake: true, comment: true };
-  const data = dataLines.join("\n").trim();
+  if (typeof value !== "object") return null;
+  if (typeof value.message === "string" && value.message.trim()) return value.message;
+  if (typeof value.error?.message === "string" && value.error.message.trim()) return value.error.message;
+  if (typeof value.response?.error?.message === "string" && value.response.error.message.trim()) return value.response.error.message;
+  for (const child of Object.values(value)) {
+    const found = findNestedMessage(child, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractSseErrorMessage(text, fallback) {
+  const exact = text?.match(/Selected model is at capacity\. Please try a different model\./i)?.[0];
+  if (exact) return exact;
+
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    try {
+      const message = findNestedMessage(JSON.parse(data));
+      if (message) return message;
+    } catch {
+      // Ignore non-JSON SSE data lines.
+    }
+  }
+
+  return fallback || CODEX_MODEL_CAPACITY_MESSAGE;
+}
+
+// Split decoded SSE text into complete frames, carrying the unfinished tail into `state.pending`.
+// A trailing CR is held back so a CRLF pair split across chunks is not mistaken for a boundary.
+function splitSseFrames(state, decoded) {
+  state.pending += decoded;
+  const tailCr = state.pending.endsWith("\r") ? "\r" : "";
+  const body = tailCr ? state.pending.slice(0, -1) : state.pending;
+  const parts = body.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n\n");
+  state.pending = parts.pop() + tailCr;
+  return parts;
+}
+
+function extractCodexBootstrapErrorBody(payload, eventType) {
+  if (!payload || typeof payload !== "object") return null;
+  if (eventType === "response.failed") return payload.response?.error || payload.error || null;
+  return payload.error || (payload.type === "error" ? payload : null);
+}
+
+// Returns the matched overload pattern, or null when the error is request-scoped.
+function codexOverloadPattern(errorBody) {
+  const values = typeof errorBody === "string"
+    ? [errorBody]
+    : [errorBody?.type, errorBody?.code, errorBody?.message];
+  const text = values.filter(Boolean).join(" ").toLowerCase();
+  if (!text) return null;
+  const type = String(errorBody?.type || "").toLowerCase();
+  const code = String(errorBody?.code || "").toLowerCase();
+  if (type === "service_unavailable_error" || code === "server_is_overloaded") return code || type;
+  if (type === "rate_limit_error" || code === "rate_limit_exceeded") return code || type;
+  return CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.find((pattern) => text.includes(pattern))
+    || CODEX_SSE_RETRY_PATTERNS.find((pattern) => text.includes(pattern))
+    || null;
+}
+
+// Classify a buffered frame: comment (no data yet), handshake (no generated output),
+// overload (rotate account), terminal (non-overload failure, forwarded in-stream),
+// or output (commit the stream).
+const CODEX_SSE_CONTEXT_OVERFLOW_PATTERNS = [
+  "exceeds the context window",
+  "maximum context length",
+  "context_length_exceeded",
+];
+
+function classifyCodexBootstrapFrame(frame) {
+  const lines = frame.split("\n");
+  const dataLines = lines.filter((line) => line.startsWith("data:"));
+  if (dataLines.length === 0) return { kind: "comment" }; // comments/keepalives carry no output
+  const data = dataLines.map((line) => line.slice(5).trimStart()).join("\n");
+  if (!data.trim()) return { kind: "comment" };
   let payload;
   try {
     payload = JSON.parse(data);
   } catch {
-    // Preserve legacy plain-data capacity and retry markers, never substrings of output.
-    const marker = data.toLowerCase();
-    if (eventType && eventType !== "error") return null;
-    if (marker === "selected model is at capacity" || marker === CODEX_MODEL_CAPACITY_MESSAGE.toLowerCase()) {
-      return { matched: "selected model is at capacity", accountFallback: true, message: data };
+    // Match legacy plain-text errors exactly; arbitrary output is still forwarded.
+    const value = data.trim().toLowerCase();
+    const known = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(value) || CODEX_SSE_RETRY_PATTERNS.includes(value);
+    return known ? { kind: "overload", matched: value, message: data.trim() } : { kind: "output" };
+  }
+  const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || payload?.type || "";
+  const errorBody = extractCodexBootstrapErrorBody(payload, eventType);
+  if (errorBody || eventType === "error" || eventType === "response.failed") {
+    const code = String(errorBody?.code || "").toLowerCase();
+    const type = String(errorBody?.type || "").toLowerCase();
+    const message = String(errorBody?.message || "").trim();
+    const statuses = [payload?.status, payload?.status_code, payload?.response?.status,
+      payload?.response?.status_code, errorBody?.status, errorBody?.status_code]
+      .filter((status) => /^\d{3}$/.test(String(status))).map(Number);
+    if (["", "invalid_request_error", "context_length_exceeded"].includes(type)
+        && (code === "context_length_exceeded" || (!code && CODEX_SSE_CONTEXT_OVERFLOW_PATTERNS.some((pattern) => message.toLowerCase().includes(pattern))))
+        && statuses.every((status) => status === 400 || status === 413)) {
+      return { kind: "overload", matched: "context_length_exceeded", message };
     }
-    const match = overloadMatch(marker);
-    return match && { ...match, message: data };
+    const matched = codexOverloadPattern(errorBody);
+    if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched) };
+    return { kind: "terminal" };
   }
-
-  const type = payload?.type || eventType || payload?.response?.status;
-  if (eventType && payload?.type && eventType !== payload.type) return null;
-  const error = payload?.response?.error ?? payload?.error ?? (type === "error" ? payload : null);
-  if (!error) return CODEX_SSE_HANDSHAKE_EVENT_TYPES.has(type) ? { handshake: true } : null;
-  if (!["error", RESPONSES_EVENT.FAILED, "failed"].includes(type)) return null;
-
-  const message = typeof error.message === "string" ? error.message.trim() : "";
-  const code = typeof error.code === "string" ? error.code.toLowerCase() : "";
-  const errorType = typeof error.type === "string" ? error.type.toLowerCase() : "";
-  const statuses = [payload.status, payload.status_code, payload.response?.status, payload.response?.status_code, error.status, error.status_code]
-    .filter(status => /^\d{3}$/.test(String(status))).map(Number);
-  const contextOverflow = ["", "invalid_request_error", "context_length_exceeded"].includes(errorType) &&
-    (code === "context_length_exceeded" || (!code &&
-      CODEX_SSE_CONTEXT_OVERFLOW_PATTERNS.some(pattern => message.toLowerCase().includes(pattern))));
-  if (contextOverflow && statuses.every(status => status === 400 || status === 413)) {
-    return { matched: "context_length_exceeded", message, contextOverflow: true };
-  }
-  // A startup rate limit (upstream 6677f5ab) rotates accounts like a capacity rejection.
-  // Typed rate_limit_error needs no status; a bare rate_limit_exceeded code needs an explicit 429, so
-  // status-less usage_limit_reached errors keep being forwarded to the client.
-  const only429 = statuses.every(status => status === 429);
-  const typedRateLimit = errorType === "rate_limit_error" && ["", "rate_limit_exceeded"].includes(code);
-  const codedRateLimit = !errorType && code === "rate_limit_exceeded" && statuses.length > 0;
-  if (only429 && (typedRateLimit || codedRateLimit)) {
-    return { matched: code || errorType, message: message || code || errorType, accountFallback: true, typed: true };
-  }
-  if (statuses.some(status => status !== 503)) return null;
-
-  // Do not mistake refusal text or a conflicting typed error for server overload.
-  const codeMatch = overloadMatch(code);
-  const typeMatch = overloadMatch(errorType);
-  const match = codeMatch || typeMatch;
-  if (match && (!code || codeMatch) && (!errorType || typeMatch || ["error", "server_error"].includes(errorType))) {
-    return { ...match, message: message || match.matched, typed: true };
-  }
-  if (!code && !errorType && ["selected model is at capacity", CODEX_MODEL_CAPACITY_MESSAGE.toLowerCase()].includes(message.toLowerCase())) {
-    return { matched: "selected model is at capacity", message, accountFallback: true };
-  }
-  return null;
+  if (CODEX_SSE_HANDSHAKE_EVENT_TYPES.has(eventType)) return { kind: "handshake" };
+  return { kind: "output" };
 }
 
 function codexSseErrorResponse(status, message, code = null) {
@@ -252,6 +291,10 @@ function codexSseErrorResponse(status, message, code = null) {
   });
 }
 
+/**
+ * Codex Executor - handles OpenAI Codex API (Responses API format)
+ * Automatically injects default instructions if missing
+ */
 async function isInvalidEncryptedContentResponse(response) {
   if (response?.status !== HTTP_STATUS.BAD_REQUEST || typeof response.clone !== "function") return false;
   try {
@@ -369,6 +412,12 @@ export class CodexExecutor extends BaseExecutor {
     // Reuses 503 retry config — same semantic: upstream temporarily unavailable
     const retryConfig = { ...DEFAULT_RETRY_CONFIG, ...this.config.retry };
     const { attempts, delayMs } = resolveRetryEntry(retryConfig[503]);
+    // The handshake is always held so an in-stream overload is seen before the stream commits.
+    // With several accounts it fails over at once. With one eligible account (often the last one
+    // left after the others failed over on the same overload) it is retried on that account below:
+    // forwarding it in-stream reached clients as an empty 200.
+    const accountCount = args.credentials?.availableAccountCount;
+    const singleAccount = accountCount != null && Number(accountCount) <= 1;
     let attempt = 0;
     let encryptedRecoveryAttempted = false;
     let requestArgs = args;
@@ -384,7 +433,11 @@ export class CodexExecutor extends BaseExecutor {
           continue;
         }
       }
-      const peek = await this._peekSseTransientError(result.response, { signal: args.signal });
+      const peek = await this._peekSseTransientError(result.response, args.clientRequestedStreaming === false);
+      if (peek.timeoutError) {
+        result.response = errorResponse(HTTP_STATUS.GATEWAY_TIMEOUT, peek.timeoutError.message);
+        return result;
+      }
       if (!peek.matched) {
         // Replace body with re-assembled stream (prefix bytes already read + rest)
         if (peek.replacementBody) {
@@ -396,14 +449,16 @@ export class CodexExecutor extends BaseExecutor {
         }
         return result;
       }
-      if (peek.contextOverflow) {
-        args.log?.warn?.("CODEX", `SSE context overflow "${peek.message}"`);
-        result.response = codexSseErrorResponse(HTTP_STATUS.PAYLOAD_TOO_LARGE, peek.message || peek.matched, "context_length_exceeded");
+      if (peek.matched === "context_length_exceeded") {
+        result.response = codexSseErrorResponse(HTTP_STATUS.PAYLOAD_TOO_LARGE, peek.message || peek.matched, peek.matched);
         return result;
       }
-      // Confirmed startup overload with an eligible alternate intentionally enters
-      // normal account fallback (including cooldown) without a same-account resend.
-      if (peek.accountFallback || (peek.typed && args.credentials?.availableAccountCount > 1)) {
+      if (peek.startupOverload && !singleAccount) {
+        args.log?.warn?.("RETRY", `CODEX | SSE startup overload "${peek.message}" → account failover`);
+        result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || CODEX_MODEL_CAPACITY_MESSAGE);
+        return result;
+      }
+      if (peek.accountFallback) {
         args.log?.warn?.("RETRY", `CODEX | SSE account fallback "${peek.message}"`);
         result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || CODEX_MODEL_CAPACITY_MESSAGE);
         return result;
@@ -416,115 +471,117 @@ export class CodexExecutor extends BaseExecutor {
       attempt++;
       args.log?.debug?.("RETRY", `CODEX | SSE "${peek.matched}" retry ${attempt}/${attempts} after ${delayMs / 1000}s`);
       dbg("CODEX", `SSE overloaded "${peek.matched}" → retry ${attempt}/${attempts} in ${delayMs}ms`);
-      await delay(delayMs, undefined, { signal: args.signal });
+      await new Promise(r => setTimeout(r, delayMs));
     }
   }
 
-  // Release on output or at the first limit. On timeout, replay the still-pending
-  // read through the downstream stream instead of dropping it or issuing a second read.
-  async _peekSseTransientError(response, { signal } = {}) {
-    const passthrough = { matched: null, message: null, accountFallback: false, contextOverflow: false, replacementBody: null };
-    const contentType = response?.headers.get("content-type");
-    if (!response?.ok || !response.body || (contentType && !contentType.toLowerCase().includes("text/event-stream"))) {
-      return passthrough;
-    }
-
+  // Peek first N bytes of SSE body to detect upstream transient errors.
+  // Returns the peek result, or { timeoutError } if a buffered JSON request stalls.
+  // Caller must use replacementBody when no error matched (original body has been read).
+  async _peekSseTransientError(response, buffersJson = false) {
+    if (!response || !response.ok || !response.body) return { matched: null, message: null, accountFallback: false, startupOverload: false, contextOverflow: false, replacementBody: null };
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    const state = { pending: "" };
     const chunks = [];
-    let bytes = 0;
-    let frames = 0;
-    let sawHandshake = false;
-    let pendingRead;
-    let readError;
-    let timer;
-    let aborted;
-    const deadline = Date.now() + CODEX_SSE_BOOTSTRAP_TIMEOUT_MS;
-    const stop = new Promise(resolve => {
-      timer = setTimeout(() => resolve(null), CODEX_SSE_BOOTSTRAP_TIMEOUT_MS);
-      aborted = () => resolve(null);
-      signal?.addEventListener("abort", aborted, { once: true });
-    });
-    let canceled = false;
-    const cancel = reason => {
-      canceled = true;
-      // Do not hold up fallback on the upstream's asynchronous cancel hook.
-      reader.cancel(reason).catch(() => {});
-      reader.releaseLock();
-    };
-
+    const contentType = response.headers?.get?.("content-type") || "";
+    // Codex always streams Responses SSE; only a JSON body (e.g. /responses/compact) skips bootstrap.
+    const isSse = !contentType || contentType.includes("text/event-stream");
+    const bootstrapState = { pending: "" };
+    let text = "";
+    let bufferedHandshakes = 0;
+    let matched = null;
+    let message = null;
+    let accountFallback = false;
+    let startupOverload = false;
     try {
-      signal?.throwIfAborted();
-      let release = false;
-      while (!release && bytes < CODEX_SSE_PEEK_BYTES && Date.now() < deadline) {
-        pendingRead = reader.read();
-        const result = await Promise.race([pendingRead, stop]);
-        signal?.throwIfAborted();
-        if (!result) break;
-        pendingRead = null;
-        const { done, value } = result;
-        if (!done && value.byteLength) {
-          chunks.push(value);
-          bytes += value.byteLength;
-        }
-        if (bytes > CODEX_SSE_PEEK_BYTES) break;
-        const decoded = done ? decoder.decode() : decoder.decode(value, { stream: true });
-        for (const frame of splitSseFrames(state, decoded, done)) {
-          if (!frame) continue;
-          const classified = classifyCodexSseFrame(frame);
-          if (classified?.matched) {
-            // Only typed overload can extend the existing pre-handshake behavior.
-            if (!sawHandshake || classified.typed || classified.contextOverflow) {
-              cancel();
-              return { ...passthrough, ...classified };
+      while (text.length < CODEX_SSE_PEEK_BYTES) {
+        const { done, value } = await (isSse && buffersJson ? readResponsesJsonChunk(reader) : reader.read());
+        if (done) {
+          if (isSse) {
+            const tail = bootstrapState.pending + decoder.decode();
+            const classified = tail.trim() ? classifyCodexBootstrapFrame(tail) : null;
+            if (classified?.kind === "overload") {
+              matched = classified.matched;
+              message = classified.message;
+              startupOverload = true;
+              accountFallback = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
             }
           }
-          if (!classified?.handshake || ++frames >= CODEX_SSE_BOOTSTRAP_MAX_EVENTS) {
-            release = true;
+          break;
+        }
+        chunks.push(value);
+        const decoded = decoder.decode(value, { stream: true });
+        text += decoded;
+        if (isSse) {
+          let release = false;
+          for (const frame of splitSseFrames(bootstrapState, decoded)) {
+            if (!frame.trim()) continue;
+            const classified = classifyCodexBootstrapFrame(frame);
+            if (classified.kind === "overload") {
+              matched = classified.matched;
+              message = classified.message;
+              startupOverload = true;
+              accountFallback = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
+              release = true;
+              break;
+            }
+            if (classified.kind === "comment" || classified.kind === "handshake") {
+              // Bound the uncommitted window; past the limit the stream is released untouched.
+              if (++bufferedHandshakes > CODEX_SSE_BOOTSTRAP_MAX_EVENTS) {
+                release = true;
+                break;
+              }
+              continue;
+            }
+            release = true; // first output or a non-overload terminal failure
             break;
           }
-          if (!classified.comment) sawHandshake = true;
+          if (release) break;
+          continue;
         }
-        if (done) break;
+        const lowerText = text.toLowerCase();
+        const accountHit = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.find(p => lowerText.includes(p));
+        if (accountHit) { matched = accountHit; accountFallback = true; break; }
+        const retryHit = CODEX_SSE_RETRY_PATTERNS.find(p => lowerText.includes(p));
+        if (retryHit) { matched = retryHit; break; }
+        if (CODEX_SSE_USER_OUTPUT_PATTERNS.some(p => lowerText.includes(p))) break;
       }
-    } catch (error) {
-      if (signal?.aborted) {
-        cancel(signal.reason);
-        throw signal.reason;
+    } catch (e) {
+      if (e instanceof ResponsesJsonIdleTimeoutError) {
+        reader.releaseLock();
+        return { timeoutError: e };
       }
-      readError = error;
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", aborted);
+      dbg("CODEX", `peek read error: ${e.message}`);
     }
 
+    if (matched) {
+      try { await reader.cancel(); } catch { /* noop */ }
+      try { reader.releaseLock(); } catch { /* noop */ }
+      return { matched, message: message || extractSseErrorMessage(text, matched), accountFallback, startupOverload, contextOverflow: matched === "context_length_exceeded", replacementBody: null };
+    }
+
+    reader.releaseLock();
+
+    // Re-assemble stream: prefix chunks + remaining upstream body
+    const upstream = response.body;
+    let upstreamReader = null;
     const replacementBody = new ReadableStream({
-      async pull(controller) {
-        if (chunks.length) {
-          controller.enqueue(chunks.shift());
-          return;
-        }
-        try {
-          if (readError) throw readError;
-          const { done, value } = await (pendingRead || reader.read());
-          pendingRead = null;
-          if (canceled) return;
-          if (done) {
-            reader.releaseLock();
-            controller.close();
-          } else {
-            controller.enqueue(value);
-          }
-        } catch (error) {
-          if (canceled) return;
-          reader.releaseLock();
-          controller.error(error);
-        }
+      start(controller) {
+        for (const c of chunks) controller.enqueue(c);
+        upstreamReader = upstream.getReader();
       },
-      cancel,
+      async pull(controller) {
+        try {
+          const { done, value } = await upstreamReader.read();
+          if (done) { controller.close(); return; }
+          controller.enqueue(value);
+        } catch (e) { controller.error(e); }
+      },
+      cancel(reason) {
+        return upstreamReader?.cancel(reason);
+      },
     });
-    return { ...passthrough, replacementBody };
+    return { matched: null, message: null, accountFallback: false, startupOverload: false, contextOverflow: false, replacementBody };
   }
 
   // Parse Codex usage_limit_reached to extract precise resetsAtMs; fallback to default otherwise

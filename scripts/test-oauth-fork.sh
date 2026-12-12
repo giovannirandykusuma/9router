@@ -13,6 +13,10 @@ npx --no-install vitest run \
   unit/cache-affinity-strategy.test.js \
   unit/cache-affinity-auth-integration.test.js \
   unit/codex-fast-capacity.test.js \
+  unit/codex-stream-bootstrap.test.js \
+  unit/codex-quota-recovery.test.js \
+  unit/claude-quota-recovery.test.js \
+  unit/usage-release-rate-limit.test.js \
   unit/codex-encrypted-content-recovery.test.js \
   unit/pi-settings.test.js \
   unit/stream-first-byte-timeout.test.js \
@@ -35,7 +39,6 @@ npx --no-install vitest run \
   unit/api-key-limits.test.js \
   unit/gemini4-argon-caps.test.js \
   unit/gemini-schema-property-names.test.js \
-  unit/opencode-go-gemini-argon.test.js \
   unit/opencode-go-models.test.js \
   unit/key-access.test.js \
   unit/key-account-isolation.test.js \

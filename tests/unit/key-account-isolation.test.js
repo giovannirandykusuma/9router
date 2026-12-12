@@ -10,7 +10,7 @@ const { getProviderCredentials } = await import('../../src/sse/services/auth.js'
 const access = await import('../../src/sse/services/keyAccess.js');
 const helpers = await import('../../src/shared/utils/keyAccess.js');
 const accounts = [{ id: 'king', accessToken: 'synthetic-a', providerSpecificData: {} }, { id: 'private', accessToken: 'synthetic-b', providerSpecificData: {} }];
-const ctx = () => ({ keyName: 'kenny', allow: [], allowedProviders: ['codex'], allowedConnections: ['king'] });
+const ctx = () => ({ restricted: true, keyName: 'kenny', allow: [], allowedProviders: ['codex'], allowedConnections: ['king'] });
 beforeEach(() => {
   vi.clearAllMocks();
   db.getProviderConnections.mockResolvedValue(structuredClone(accounts));

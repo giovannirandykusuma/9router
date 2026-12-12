@@ -49,7 +49,6 @@ function ProviderNode({ data }) {
       className="relative flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 transition-all duration-300 bg-bg"
       style={{
         borderColor: active ? color : "var(--color-border)",
-        boxShadow: active ? `0 0 16px ${color}40` : "none",
         minWidth: "150px",
       }}
     >
@@ -82,12 +81,10 @@ function ProviderNode({ data }) {
       </div>
 
       {/* Provider name */}
-      <span
-        className="text-base font-medium truncate"
-        style={{ color: active ? color : "var(--color-text)" }}
-      >
+      <span className="text-sm font-medium truncate" style={{ color: active ? color : "var(--color-text-main)" }}>
         {label}
       </span>
+      <span className="sr-only">{active ? "Active" : "Idle"}</span>
 
       {/* Absolute badge preserves the original node dimensions and handle anchors. */}
       {active && (
@@ -188,9 +185,9 @@ function buildLayout(providers, activity, lastSet, errorSet, motion) {
 
   const edgeStyle = (active, last, error) => {
     if (error) return { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 };
-    if (active) return { stroke: "#22d3ee", strokeWidth: 3.5, opacity: 1 };
-    if (last) return { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.7 };
-    return { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.3 };
+    if (active) return { stroke: "#22d3ee", strokeWidth: 3, opacity: 1 };
+    if (last) return { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.8 };
+    return { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.6 };
   };
 
   providers.forEach((p, i) => {
@@ -299,7 +296,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
   }, [nodes.length]);
 
   return (
-    <div ref={containerRef} className="relative h-[320px] w-full min-w-0 rounded-lg border border-border bg-bg-subtle/30 sm:h-[480px]">
+    <div ref={containerRef} className="relative h-[320px] w-full min-w-0 rounded-[14px] lg-surface lg-pane-flow sm:h-[480px]">
       <div role="status" className="absolute top-2 left-2 z-10 rounded bg-bg/90 px-2 py-1 text-xs text-text-muted">
         {activity.available ? `${activity.total} active requests` : "Count unavailable · reconnecting"}
       </div>
@@ -332,6 +329,12 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
           <Controls showInteractive={false} className="react-flow-controls-custom" />
         </ReactFlow>
       )}
+      <div className="mt-2 flex flex-wrap items-center gap-3 px-1 text-[11px] text-text-muted">
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-cyan-400" />Active</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-amber-500" />Last</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-red-500" />Error</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-border" />Idle</span>
+      </div>
     </div>
   );
 }

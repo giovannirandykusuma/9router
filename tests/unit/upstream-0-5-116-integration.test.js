@@ -18,7 +18,7 @@ describe("upstream 0.5.116 and personal fork intersections", () => {
     }
   });
 
-  it("uses migrated OpenCode endpoints without losing the Gemini-only lane", () => {
+  it("uses upstream OpenCode endpoints", () => {
     const ex = new OpenCodeGoExecutor();
     expect(resolveTransport("opencode-go", FORMATS.OPENAI).baseUrl)
       .toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
@@ -26,11 +26,7 @@ describe("upstream 0.5.116 and personal fork intersections", () => {
       .toBe("https://opencode.ai/inference/go/anthropic/v1/messages");
     expect(resolveTransport("opencode-go", FORMATS.OPENAI_RESPONSES).baseUrl)
       .toBe("https://opencode.ai/inference/go/openai/v1/responses");
-    expect(resolveTransport("opencode-go", FORMATS.GEMINI)?.baseUrl)
-      .toBe("https://opencode.ai/inference/go/v1/models");
     expect(ex.buildUrl("gpt-6-luna", true)).toBe("https://opencode.ai/inference/go/openai/v1/responses");
-    expect(ex.buildUrl("gemini-4-argon-contributor", true))
-      .toBe("https://opencode.ai/inference/go/v1/models/gemini-4-argon-contributor:streamGenerateContent?alt=sse");
   });
 
   it("preserves Haiku disabled effort on a tool-result turn through translation", () => {

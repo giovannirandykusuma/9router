@@ -17,8 +17,8 @@ vi.mock("@/lib/db/index.js", () => db);
 vi.mock("@/lib/localDb", () => db);
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: vi.fn(async () => ({})) }));
 
-const { getCapabilitiesForModel, setDeclaredCapsSource } = await import("../../open-sse/providers/capabilities.js");
-const { getDeclaredCaps, installDeclaredCapsSource, reloadCustomCaps } = await import("../../open-sse/providers/customCapsOverride.js");
+const { getCapabilitiesForModel, setCustomCapsSource } = await import("../../open-sse/providers/capabilities.js");
+const { getDeclaredCaps, installCustomCapsSource, reloadCustomCaps } = await import("../../open-sse/providers/customCapsOverride.js");
 const { augmentModelsWithCapacityAdapter } = await import("../../open-sse/services/capacityAdapter.js");
 const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { stripUnsupportedModalities } = await import("../../open-sse/translator/concerns/modality.js");
@@ -44,13 +44,13 @@ async function declare(customModels) {
 }
 
 beforeEach(async () => {
-  await installDeclaredCapsSource();
+  await installCustomCapsSource();
 });
 
 afterEach(async () => {
   await declare([]);
   db.getProviderConnections.mockResolvedValue([]);
-  setDeclaredCapsSource(null);
+  setCustomCapsSource(null);
 });
 
 describe("declared caps of a custom model", () => {
@@ -131,7 +131,7 @@ describe("declared caps of a custom model", () => {
 
   it("is inert without the server-installed reader", async () => {
     await declare([saved(NODE, MODEL, { vision: true })]);
-    setDeclaredCapsSource(null);
+    setCustomCapsSource(null);
     expect(getCapabilitiesForModel(NODE, MODEL).vision).toBe(false);
   });
 });

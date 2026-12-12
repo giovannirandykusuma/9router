@@ -213,15 +213,16 @@ export const MODEL_PRICING = {
  * Only include entries where price DIFFERS from MODEL_PRICING.
  * Keyed by provider alias (cc, cx, gc, gh, ...) or provider id (openai, anthropic, ...).
  */
+const minimaxApiPricing = {
+  "MiniMax-M4": { input: 0.80, output: 3.10, cached: 0.05, reasoning: 3.10 },
+};
+
 export const PROVIDER_PRICING = {
   claude: {
-    // Base estimate through 100K input; longer prompts use the whole-request
-    // tier below. Cache creation remains a 5m estimate (TTL is not tracked).
-    "claude-haiku-5-5": {
-      input: 0.10, output: 0.50, cached: 0.01, reasoning: 0.50, cache_creation: 0.125,
-      contextTiers: [{ above: 100000, input: 0.50, output: 2.50, cached: 0.05, reasoning: 2.50, cache_creation: 0.625 }],
-    },
+    "claude-haiku-5-5": MODEL_PRICING["claude-haiku-5-5"],
   },
+  minimax: minimaxApiPricing,
+  "minimax-cn": minimaxApiPricing,
   // GitHub Copilot (gh) — explicit override, matches canonical gpt-5.3-codex rate
   gh: {
     "gpt-5.3-codex": { input: 1.75, output: 14.00, cached: 0.175, reasoning: 14.00, cache_creation: 1.75 },
@@ -510,15 +511,10 @@ export function formatCost(cost) {
 export function calculateCostFromTokens(tokens, pricing) {
   if (!tokens || !pricing) return 0;
 
-  // Tier thresholds count ALL input, including cache reads and writes. Fold
-  // raw Claude usage once; canonical usage is idempotent. Flat/custom pricing
-  // keeps its existing behavior and is never assigned an implicit tier.
-  if (Array.isArray(pricing.contextTiers)) {
+  // The upstream tier threshold uses cache-inclusive prompt tokens.
+  if (pricing.long_context) {
     tokens = canonicalizeUsage(tokens);
     if (!tokens) return 0;
-    for (const tier of pricing.contextTiers) {
-      if (tokens.prompt_tokens > tier.above) pricing = { ...pricing, ...tier };
-    }
   }
 
   let cost = 0;

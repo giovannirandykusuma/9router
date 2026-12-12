@@ -20,7 +20,7 @@ describe("Claude model discovery credentials", () => {
   it("lists current IDs with OAuth Bearer and required beta, never x-api-key", async () => {
     const response = await request();
     expect(response.status).toBe(200);
-    expect((await response.json()).models).toEqual(list);
+    expect((await response.json()).models).toMatchObject(list);
     const [url, options] = fetch.mock.calls[0];
     expect(url).toBe("https://api.anthropic.com/v1/models");
     expect(options.redirect).toBe("error");

@@ -81,7 +81,7 @@ describe("Claude Haiku 5.5 exact-provider refresh", () => {
     const old = applyThinking("claude", "claude-haiku-4-5-20251001", { thinking: { type: "enabled", budget_tokens: 4096 } }, "claude");
     expect(old.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
     expect(getCapabilitiesForModel("opencode-go", model).thinkingDefaultEffort).toBeUndefined();
-    expect(getCapabilitiesForModel(undefined, model).thinkingFormat).toBe("claude-budget");
+    expect(getCapabilitiesForModel(undefined, model).thinkingFormat).toBe("claude-adaptive");
   });
 
   it.each([[100000, 0.0105], [100001, 0.0525005]])("prices a %i-token prompt using the correct whole-request tier", (prompt, expected) => {
@@ -102,12 +102,12 @@ describe("Claude Haiku 5.5 exact-provider refresh", () => {
   it("does not apply tiers to old models or explicit custom flat pricing", () => {
     expect(calculateCostFromTokens({ prompt_tokens: 100001, completion_tokens: 1000 }, { input: 2, output: 3 })).toBeCloseTo(0.203002, 9);
     expect(getPricingForModel("claude", "claude-haiku-4-5-20251001").input).toBe(1);
-    expect(getPricingForModel("opencode-go", model).input).toBe(1);
+    expect(getPricingForModel("opencode-go", model).input).toBe(0.1);
   });
 
   it("refreshes fingerprints without changing the upstream model ID", () => {
-    expect(claude.transport.headers["User-Agent"]).toBe("claude-cli/2.1.318 (external, sdk-cli)");
-    expect(codex.transport.cliVersion).toBe("0.167.0");
+    expect(claude.transport.headers["User-Agent"]).toBe("claude-cli/2.1.337 (external, sdk-cli)");
+    expect(codex.transport.cliVersion).toBe("0.167.1");
   });
 
   it("sets only the generated Claude CLI Haiku default to the new ID", () => {

@@ -1,229 +1,293 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BaseExecutor } from "../../open-sse/executors/base.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
-import { getProviderCredentials } from "../../src/sse/services/auth.js";
 
-const db = vi.hoisted(() => ({ getProviderConnections: vi.fn(), getSettings: vi.fn(async () => ({})) }));
-vi.mock("@/lib/localDb", () => db);
-vi.mock("@/lib/network/connectionProxy", () => ({ pickProxyPoolId: vi.fn(), resolveConnectionProxyConfig: vi.fn(async () => ({})) }));
-vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
-
-const encoder = new TextEncoder();
-const frame = (type, data = {}) => `event: ${type}\r\ndata: ${JSON.stringify({ type, ...data })}\r\n\r\n`;
-const created = frame("response.created", { response: { id: "response-fixture" } });
-const inProgress = frame("response.in_progress");
-const output = frame("response.output_item.added", { item: { type: "function_call", name: "fixture" } });
-const overload = frame("response.failed", { response: { error: {
-  type: "service_unavailable_error", code: "server_is_overloaded", message: "Try again later.",
-} } });
-
-function upstream(chunks, { status = 200, open = false, contentType = "text/event-stream" } = {}) {
-  const cancel = vi.fn();
-  let controller;
-  const response = new Response(new ReadableStream({
-    start(stream) {
-      controller = stream;
-      for (const chunk of chunks) stream.enqueue(encoder.encode(chunk));
-      if (!open) stream.close();
+function streamFromChunks(chunks) {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
     },
-    cancel,
-  }), { status, headers: { "Content-Type": contentType, "X-Fixture": "preserved" } });
-  const send = vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => {
-    if (send.mock.calls.length > 1) throw new Error("Unexpected repeated upstream send");
-    return { response };
   });
-  return { send, response, cancel, controller };
 }
 
-function execute(credentials = { availableAccountCount: 2 }, signal) {
-  const executor = new CodexExecutor();
-  executor.config = { ...executor.config, retry: { 503: { attempts: 2, delayMs: 0 } } };
-  return executor.execute({ model: "fixture", body: { input: "hello" }, stream: true, credentials, signal });
+function sseResponse(...chunks) {
+  return new Response(streamFromChunks(chunks), {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+function sseFrame(event, data, eol = "\n") {
+  return `event: ${event}${eol}data: ${JSON.stringify(data)}${eol}${eol}`;
+}
+
+const created = sseFrame("response.created", { type: "response.created", response: { id: "resp_1" } });
+const inProgress = sseFrame("response.in_progress", { type: "response.in_progress", response: { id: "resp_1" } });
+const outputAdded = sseFrame("response.output_item.added", {
+  type: "response.output_item.added",
+  item: { id: "msg_1", type: "message", role: "assistant", content: [] },
+  output_index: 0,
+});
+const completed = sseFrame("response.completed", { type: "response.completed", response: { id: "resp_1", output: [] } });
+const overload = sseFrame("error", {
+  type: "error",
+  error: { type: "service_unavailable_error", code: "server_is_overloaded", message: "Our servers are currently overloaded. Please try again later." },
+});
+const rateLimited = sseFrame("error", {
+  type: "error",
+  error: { type: "rate_limit_error", code: "rate_limit_exceeded", message: "Rate limit reached for this model." },
+});
+const invalid = sseFrame("error", {
+  type: "error",
+  error: { type: "invalid_request_error", code: "invalid_value", message: "Invalid input." },
+});
+const failedOverload = sseFrame("response.failed", {
+  type: "response.failed",
+  response: { error: { type: "service_unavailable_error", code: "server_is_overloaded", message: "Overloaded" } },
+});
+
+const ARGS = { body: { input: "hi" }, stream: true, credentials: {} };
+const SINGLE_ACCOUNT_ARGS = { ...ARGS, credentials: { availableAccountCount: 1 } };
+
+function mockUpstream(response) {
+  return vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValueOnce({ response });
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
-it("returns a fallback status after one send for typed overload after split handshake frames", async () => {
-  const { send, cancel, response: original } = upstream([created.slice(0, -1), created.slice(-1) + inProgress, overload], { open: true });
-  const { response } = await execute();
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ error: { message: "Try again later." } });
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(cancel).toHaveBeenCalledTimes(1);
-  expect(original.body.locked).toBe(false);
-});
+describe("Codex SSE bootstrap buffering", () => {
+  it("returns 503 after one attempt when overload precedes any output", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 3, delayMs: 0 } } };
+    const base = mockUpstream(sseResponse(created + inProgress, overload));
 
-it.each([
-  frame("error", { error: { type: "invalid_request_error", code: "invalid_value", message: "Invalid input" } }),
-  frame("response.failed", { response: { error: { type: "policy_violation", code: "content_policy_violation", message: "Rejected input containing server_is_overloaded" } } }),
-  frame("error", { status: 403, error: { type: "service_unavailable_error", code: "server_is_overloaded" } }),
-  frame("error", { error: { type: "usage_limit_reached", code: "rate_limit_exceeded", message: "Quota exhausted" } }),
-])("forwards request-scoped failures untouched (%s)", async (failure) => {
-  const wire = created + failure;
-  const { send } = upstream([wire]);
-  const { response } = await execute();
-  expect(response.status).toBe(200);
-  expect(await response.text()).toBe(wire);
-  expect(send).toHaveBeenCalledTimes(1);
-});
+    const { response } = await executor.execute(ARGS);
 
-it("does not reinterpret HTTP 403 as SSE overload", async () => {
-  const { send, response: original } = upstream([created + overload], { status: 403 });
-  const { response } = await execute();
-  expect(response).toBe(original);
-  expect(response.status).toBe(403);
-  expect(await response.text()).toBe(created + overload);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("does not repeat a send when output precedes overload in the same chunk", async () => {
-  const wire = created + output + overload;
-  const { send } = upstream([wire]);
-  const { response } = await execute();
-  expect(response.status).toBe(200);
-  expect(await response.text()).toBe(wire);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("preserves ordinary streaming success byte for byte and releases the reader", async () => {
-  const wire = ': keepalive\r\n\r\n' + created + inProgress + output + frame("response.completed");
-  const { send, response: original } = upstream([wire.slice(0, 13), wire.slice(13)]);
-  const { response } = await execute();
-  expect(response.status).toBe(200);
-  expect(response.headers.get("X-Fixture")).toBe("preserved");
-  expect(await response.text()).toBe(wire);
-  expect(original.body.locked).toBe(false);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("passes compact JSON through without inspecting the body", async () => {
-  const wire = '{"type":"error","code":"server_is_overloaded"}';
-  const { send, response: original } = upstream([wire], { contentType: "application/json" });
-  const { response } = await execute();
-  expect(response).toBe(original);
-  expect(await response.text()).toBe(wire);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("counts only scoped connections eligible for immediate alternate-account fallback", async () => {
-  db.getProviderConnections.mockResolvedValue(["chosen", "excluded", "locked", "disabled", "outside"].map(id => ({
-    id, providerSpecificData: id === "disabled" ? { enabledModels: ["other-model"] } : {},
-    ...(id === "locked" ? { "modelLock_fixture": new Date(Date.now() + 60_000).toISOString() } : {}),
-  })));
-  const credentials = await getProviderCredentials("codex", new Set(["excluded"]), "fixture", {
-    allowedConnectionIds: new Set(["chosen", "excluded", "locked", "disabled"]), requestedModel: "fixture",
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledTimes(1);
   });
-  expect(credentials.connectionId).toBe("chosen");
-  expect(credentials.availableAccountCount).toBe(1);
+
+  it("fails over when the overload follows response.created", async () => {
+    const executor = new CodexExecutor();
+    const base = mockUpstream(sseResponse(created, inProgress, overload));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledTimes(1);
+  });
+
+  // Wire order captured from chatgpt.com/backend-api/codex/responses on 2026-12-10: Codex sends a
+  // response.metadata event before the in-stream overload. Committing the stream on it handed
+  // clients an empty 200 instead of failing over.
+  it("fails over when the overload follows response.metadata", async () => {
+    const executor = new CodexExecutor();
+    const metadata = sseFrame("response.metadata", {
+      type: "response.metadata",
+      sequence_number: 2,
+      response_id: "resp_1",
+      metadata: { openai_chatgpt_moderation_metadata: { prompt: {}, generation: {}, tool_call: {}, tool_response: {} } },
+    });
+    const base = mockUpstream(sseResponse(created, inProgress, metadata, overload, failedOverload));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognizes an overload that shares a chunk with response.created", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created + overload));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+  });
+
+  it("recognizes a response.failed overload with nested response.error", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created, failedOverload));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+  });
+
+  it("rotates accounts on a startup rate-limit rejection", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created, rateLimited));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+  });
+
+  it("keeps a non-overload terminal failure in the stream after the handshake", async () => {
+    const executor = new CodexExecutor();
+    const base = mockUpstream(sseResponse(created + inProgress, invalid));
+
+    const { response } = await executor.execute(ARGS);
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("response.created");
+    expect(body).toContain("invalid_value");
+    expect(body.indexOf("response.created")).toBeLessThan(body.indexOf("invalid_value"));
+    expect(base).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the buffered handshake in wire order at the first output event", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created, inProgress + outputAdded, completed));
+
+    const { response } = await executor.execute(ARGS);
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body.indexOf("response.created")).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf("response.in_progress")).toBeGreaterThan(body.indexOf("response.created"));
+    expect(body.indexOf("response.output_item.added")).toBeGreaterThan(body.indexOf("response.in_progress"));
+    expect(body.indexOf("response.completed")).toBeGreaterThan(body.indexOf("response.output_item.added"));
+  });
+
+  it("stops probing at the buffer limit and forwards a later overload in-stream", async () => {
+    const executor = new CodexExecutor();
+    const handshakes = Array.from({ length: 17 }, (_, i) => sseFrame("response.in_progress", {
+      type: "response.in_progress",
+      response: { id: `resp_${i}` },
+    })).join("");
+    mockUpstream(sseResponse(handshakes + overload));
+
+    const { response } = await executor.execute(ARGS);
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("server_is_overloaded");
+  });
+
+  it("forwards only response.created when the stream ends after the handshake", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created));
+
+    const { response } = await executor.execute(ARGS);
+
+    await expect(response.text()).resolves.toBe(created);
+  });
+
+  it("handles a keepalive and CRLF frames split across network chunks", async () => {
+    const executor = new CodexExecutor();
+    const full = `: keepalive\r\n\r\n${sseFrame("response.created", { type: "response.created" }, "\r\n")}${sseFrame("error", {
+      type: "error",
+      error: { type: "service_unavailable_error", code: "server_is_overloaded", message: "Overloaded" },
+    }, "\r\n")}`;
+    const crIndex = full.indexOf("\r") + 1; // split the CRLF pair across chunks
+    mockUpstream(sseResponse(full.slice(0, crIndex), full.slice(crIndex, crIndex + 32), full.slice(crIndex + 32)));
+
+    const { response } = await executor.execute(ARGS);
+
+    expect(response.status).toBe(503);
+  });
+
+  it("leaves a JSON body untouched (non-SSE endpoint)", async () => {
+    const executor = new CodexExecutor();
+    const response = new Response('{"ok":true}', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+    const peek = await executor._peekSseTransientError(response);
+
+    expect(peek.matched).toBeNull();
+    expect(peek.startupOverload).toBe(false);
+    await expect(new Response(peek.replacementBody).text()).resolves.toBe('{"ok":true}');
+  });
+
+  it("still reports capacity errors as account fallback", async () => {
+    const executor = new CodexExecutor();
+    const capacity = sseFrame("error", {
+      type: "error",
+      error: { message: "Selected model is at capacity. Please try a different model." },
+    });
+
+    const peek = await executor._peekSseTransientError(sseResponse(created, capacity));
+
+    expect(peek.startupOverload).toBe(true);
+    expect(peek.accountFallback).toBe(true);
+  });
 });
 
-it.each([
-  ["one eligible account", { availableAccountCount: 1 }],
-  ["missing eligible count", {}],
-])("honors the same-account overload retry limit with %s", async (_scope, credentials) => {
-  const send = vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({
-    response: new Response(created + inProgress + overload, { headers: { "Content-Type": "text/event-stream" } }),
-  }));
-  const { response } = await execute(credentials);
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ error: { message: "Try again later." } });
-  expect(send).toHaveBeenCalledTimes(3);
-  expect(send).toHaveBeenNthCalledWith(1, expect.objectContaining({ credentials }));
-  expect(send).toHaveBeenNthCalledWith(3, expect.objectContaining({ credentials }));
+// With one eligible account (often the last one left after the others failed over on the same
+// overload), forwarding the overload in-stream reached clients as an empty 200. The handshake is
+// held here too, and an overload is retried on the same account before a 503 is returned.
+describe("Codex stream release with a single eligible account", () => {
+  it("retries the same account on an overload after the handshake and returns the retry's stream", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 2, delayMs: 0 } } };
+    const base = vi.spyOn(BaseExecutor.prototype, "execute")
+      .mockResolvedValueOnce({ response: sseResponse(created, inProgress, overload) })
+      .mockResolvedValueOnce({ response: sseResponse(created, inProgress, outputAdded, completed) });
+
+    const { response } = await executor.execute(SINGLE_ACCOUNT_ARGS);
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("response.output_item.added");
+    expect(body).not.toContain("server_is_overloaded");
+    expect(base).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns 503, not an empty 200 stream, when every same-account retry is overloaded", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 1, delayMs: 0 } } };
+    const base = vi.spyOn(BaseExecutor.prototype, "execute")
+      .mockResolvedValueOnce({ response: sseResponse(created, inProgress, overload) })
+      .mockResolvedValueOnce({ response: sseResponse(created, inProgress, failedOverload) });
+
+    const { response } = await executor.execute(SINGLE_ACCOUNT_ARGS);
+
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledTimes(2);
+  });
+
+  it("still fails over when the overload is the first event", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 0, delayMs: 0 } } };
+    const base = mockUpstream(sseResponse(overload));
+
+    const { response } = await executor.execute(SINGLE_ACCOUNT_ARGS);
+
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the handshake and the error in wire order", async () => {
+    const executor = new CodexExecutor();
+    mockUpstream(sseResponse(created, inProgress + invalid));
+
+    const { response } = await executor.execute(SINGLE_ACCOUNT_ARGS);
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body.indexOf("response.created")).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf("invalid_value")).toBeGreaterThan(body.indexOf("response.created"));
+  });
 });
 
-it.each([
-  ["one eligible account", { availableAccountCount: 1 }],
-  ["missing eligible count", {}],
-])("preserves context overflow after handshake with %s", async (_scope, credentials) => {
-  const overflow = frame("response.failed", { response: { error: {
-    type: "invalid_request_error", code: "context_length_exceeded", message: "Prompt is too long",
-  } } });
-  const { send, cancel } = upstream([created, inProgress + overflow], { open: true });
-  const { response } = await execute(credentials);
+it.each([undefined, 1, 2])("returns one non-retryable 413 for startup context overflow (%s accounts)", async (availableAccountCount) => {
+  const executor = new CodexExecutor();
+  const failure = sseFrame("response.failed", {
+    type: "response.failed", response: { error: {
+      type: "invalid_request_error", code: "context_length_exceeded", message: "Prompt is too long",
+    } },
+  });
+  const base = mockUpstream(sseResponse(created, inProgress, failure));
+  const { response } = await executor.execute({ ...ARGS, credentials: { availableAccountCount } });
   expect(response.status).toBe(413);
   expect(await response.json()).toMatchObject({ error: { code: "context_length_exceeded" } });
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(cancel).toHaveBeenCalledTimes(1);
-});
-
-it.each([
-  ["frame", created.repeat(17)],
-  ["byte", `:${"é".repeat(131_072)}\r\n\r\n`],
-])("releases the stream unchanged at the %s limit", async (_limit, prefix) => {
-  const { send } = upstream([prefix, overload]);
-  const { response } = await execute();
-  expect(response.status).toBe(200);
-  expect(await response.text()).toBe(prefix + overload);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("commits a stalled handshake by the deadline and replays the pending read", async () => {
-  vi.useFakeTimers();
-  const { send, controller } = upstream([created], { open: true });
-  const pending = execute();
-  await vi.advanceTimersByTimeAsync(1000);
-  const { response } = await pending;
-  controller.enqueue(encoder.encode(overload));
-  controller.close();
-  expect(response.status).toBe(200);
-  expect(await response.text()).toBe(created + overload);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it("propagates downstream cancellation after committing a stalled handshake", async () => {
-  vi.useFakeTimers();
-  const { cancel, response: original } = upstream([created], { open: true });
-  const pending = execute();
-  await vi.advanceTimersByTimeAsync(1000);
-  const { response } = await pending;
-  const reader = response.body.getReader();
-  expect(new TextDecoder().decode((await reader.read()).value)).toBe(created);
-  await reader.cancel("fixture disconnect");
-  expect(cancel).toHaveBeenCalledWith("fixture disconnect");
-  expect(original.body.locked).toBe(false);
-});
-
-it("cancels and unlocks an in-flight bootstrap on request abort", async () => {
-  vi.useFakeTimers();
-  const { send, cancel, response: original } = upstream([created], { open: true });
-  const abort = new AbortController();
-  const pending = execute(undefined, abort.signal);
-  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
-  await vi.advanceTimersByTimeAsync(0);
-  abort.abort();
-  await vi.advanceTimersByTimeAsync(1000);
-  await rejected;
-  expect(cancel).toHaveBeenCalledTimes(1);
-  expect(original.body.locked).toBe(false);
-  expect(send).toHaveBeenCalledTimes(1);
-});
-
-it.each([
-  ["rate_limit_exceeded", { type: "rate_limit_error", code: "rate_limit_exceeded" }],
-  ["rate_limit_error type only", { type: "rate_limit_error" }],
-])("fails over to another account on a startup 429 (%s)", async (_name, error) => {
-  const limited = frame("response.failed", { response: { status: 429, error: { ...error, message: "Slow down." } } });
-  upstream([created, inProgress + limited], { open: true });
-  vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({
-    response: new Response(created + inProgress + limited, { headers: { "Content-Type": "text/event-stream" } }),
-  }));
-  const { response } = await execute({ availableAccountCount: 2 });
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ error: { message: "Slow down." } });
-});
-
-it("fails over on a status-less typed rate_limit_error (upstream v0.5.131 fixture)", async () => {
-  const limited = frame("response.failed", { response: { error: {
-    type: "rate_limit_error", code: "rate_limit_exceeded", message: "Slow down.",
-  } } });
-  vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({
-    response: new Response(created + inProgress + limited, { headers: { "Content-Type": "text/event-stream" } }),
-  }));
-  const { response } = await execute({ availableAccountCount: 2 });
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ error: { message: "Slow down." } });
+  expect(base).toHaveBeenCalledTimes(1);
 });

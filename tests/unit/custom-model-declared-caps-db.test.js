@@ -27,7 +27,7 @@ beforeAll(async () => {
     name: "dbtest",
   });
   reader = await import("../../open-sse/providers/customCapsOverride.js");
-  await reader.installDeclaredCapsSource();
+  await reader.installCustomCapsSource();
   resolver = await import("../../open-sse/providers/capabilities.js");
 });
 

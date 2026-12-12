@@ -300,7 +300,7 @@ describe('durable inference key attribution', () => {
     db.run('INSERT INTO apiKeys(id, key, name, createdAt) VALUES(?, ?, ?, ?)', [id, secret, name, '2026-01-01']);
   }
   it('migration v4 adds columns before auto-sync and backfills only unambiguous exact inference matches', () => {
-    expect(SCHEMA_VERSION).toBe(4);
+    expect(migration.version).toBe(4);
     db.exec('DROP TABLE usageHistory; CREATE TABLE usageHistory(id INTEGER PRIMARY KEY, apiKey TEXT, provider TEXT, timestamp TEXT)');
     key('exact', 'secret', 'Before rename');
     key('collision', 'gateway-secret');
@@ -386,7 +386,7 @@ describe('durable inference key attribution', () => {
       vi.resetModules(); fs.rmSync(temp, { recursive: true, force: true });
     }
   });
-  it('backs up version 3 before versioned attribution migration and stamps backup schema 4', async () => {
+  it('backs up version 3 before versioned attribution migration and stamps the current backup schema', async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'reports-migration-'));
     const prior = process.env.DATA_DIR;
     process.env.DATA_DIR = temp;
@@ -400,10 +400,10 @@ describe('durable inference key attribution', () => {
       delete global._dbAdapter;
       vi.resetModules();
       adapter = await (await import('@/lib/db/driver.js')).getAdapter();
-      expect(adapter.get("SELECT value FROM _meta WHERE key = 'schemaVersion'").value).toBe('4');
-      expect(adapter.get("SELECT value FROM _meta WHERE key = 'backupSchemaVersion'").value).toBe('4');
+      expect(adapter.get("SELECT value FROM _meta WHERE key = 'schemaVersion'").value).toBe(String(SCHEMA_VERSION));
+      expect(adapter.get("SELECT value FROM _meta WHERE key = 'backupSchemaVersion'").value).toBe(String(SCHEMA_VERSION));
       const files = fs.readdirSync(temp, { recursive: true });
-      expect(files.some((name) => String(name).includes('schema-3-to-4'))).toBe(true);
+      expect(files.some((name) => String(name).includes(`schema-3-to-${SCHEMA_VERSION}`))).toBe(true);
       adapter.close();
     } finally {
       delete global._dbAdapter;
