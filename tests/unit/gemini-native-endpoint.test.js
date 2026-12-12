@@ -111,7 +111,7 @@ describe("Gemini native v1beta endpoint", () => {
 
   it("accepts Google-style client keys without forwarding them upstream", async () => {
     const request = makeGeminiRequest(
-      "gemini-2.5-flash-preview-tts:generateContent?key=query-router-key",
+      "gemini-2.5-flash-preview-tts:generateContent?key=client-router-key",
       audioBody(),
       {
         Authorization: "",

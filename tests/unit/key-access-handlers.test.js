@@ -30,14 +30,11 @@ vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
-vi.mock("@/sse/services/auth.js", () => ({
+vi.mock("@/sse/services/auth.js", async () => ({
   getProviderCredentials: mocks.getProviderCredentials,
   markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })),
   clearAccountError: vi.fn(),
-  extractApiKey: (request) => {
-    const a = request.headers.get("Authorization");
-    return a?.startsWith("Bearer ") ? a.slice(7) : request.headers.get("x-api-key");
-  },
+  extractApiKey: (await import("@/shared/utils/clientApiKey.js")).extractClientApiKey,
   isValidApiKey: async () => true,
 }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({
@@ -303,4 +300,25 @@ describe("/v1/models routes filter by key", () => {
     expect((await kind("sk-open", one.split("/"))).status).toBe(200);
     expect((await kind("sk-empty", one.split("/"))).status).toBe(404);
   });
+});
+
+
+it.each(["Bearer", "x-api-key", "x-goog-api-key", "query"])("meters chat and passes the same %s key to usage attribution", async (form) => {
+  fx.settings.requireApiKey = true;
+  const apiKey = `fixture-chat-rpm-${form}`;
+  fx.keys[apiKey] = { ...fx.keys["sk-b"], rpmLimit: 1 };
+  mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn" });
+  const body = { model: "openai/model-b", messages: [{ role: "user", content: "fixture" }], stream: true };
+  const send = () => handleChat(post(
+    form === "query" ? `/v1/chat/completions?key=${apiKey}` : "/v1/chat/completions",
+    body, form === "Bearer" ? apiKey : undefined,
+    form !== "query" && form !== "Bearer" ? { [form]: apiKey } : {},
+  ));
+  const first = await send();
+  expect(first.status).toBe(200);
+  await first.text();
+  const limited = await send();
+  expect(limited.status).toBe(429);
+  expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+  expect(mocks.handleChatCore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ apiKey }));
 });

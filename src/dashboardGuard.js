@@ -3,6 +3,7 @@ import { getSettings, validateApiKey, validateGatewayKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
 import { hasTrustedPeerHeaders } from "@/lib/auth/trustedPeer";
+import { extractClientApiKey, resolveClientApiKey, conflictingClientApiKeysResponse } from "@/shared/utils/clientApiKey.js";
 
 const CLI_TOKEN_HEADER = "x-9r-cli-token";
 const CLI_TOKEN_SALT = "9r-cli-auth";
@@ -144,32 +145,16 @@ function isPublicLlmApi(pathname) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
-function extractApiKey(request) {
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) return authHeader.slice(7);
-  const apiKeyHeader = request.headers.get("x-api-key");
-  if (apiKeyHeader) return apiKeyHeader;
-  const googleApiKeyHeader = request.headers.get("x-goog-api-key");
-  if (googleApiKeyHeader) return googleApiKeyHeader;
-  return request.nextUrl.searchParams?.get("key") || null;
-}
-
-async function hasValidApiKey(request) {
-  const apiKey = extractApiKey(request);
-  if (!apiKey) return false;
-  return await validateApiKey(apiKey);
-}
-
 async function hasValidGatewayKey(request) {
-  const apiKey = extractApiKey(request);
+  const apiKey = extractClientApiKey(request);
   if (!apiKey) return false;
   return !!(await validateGatewayKey(apiKey));
 }
 
 async function canAccessPublicLlmApi(request) {
-  if (isLocalRequest(request)) return true;
-  if (await hasValidCliToken(request)) return true;
-  return await hasValidApiKey(request);
+  const apiKey = extractClientApiKey(request);
+  if (apiKey) return await validateApiKey(apiKey);
+  return isLocalRequest(request) || await hasValidCliToken(request);
 }
 
 async function canAccessLocalOnlyRoute(request) {
@@ -211,7 +196,7 @@ export { isAuthenticated };
 export const __test__ = {
   isLocalRequest,
   isPublicLlmApi,
-  extractApiKey,
+  extractApiKey: extractClientApiKey,
   canAccessPublicLlmApi,
   canAccessLocalOnlyRoute,
 };
@@ -234,8 +219,10 @@ export async function proxy(request) {
   }
 
   if (isPublicLlmApi(pathname)) {
+    const { apiKey, conflict } = resolveClientApiKey(request);
+    if (conflict) return conflictingClientApiKeysResponse();
     if (await canAccessPublicLlmApi(request)) return NextResponse.next();
-    return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
+    return NextResponse.json({ error: apiKey ? "Invalid API key" : "API key required for remote API access" }, { status: 401 });
   }
 
   // MCP gateway: dedicated branch — only the exact MCP protocol surfaces

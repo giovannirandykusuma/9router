@@ -45,6 +45,9 @@ npx --no-install vitest run \
   unit/key-account-isolation.test.js \
   unit/key-access-handlers.test.js \
   unit/key-access-migration.test.js \
+  unit/scoped-catalog-credentials.test.js \
+  unit/gemini-native-endpoint.test.js \
+  unit/gemini-native-key-usage.test.js \
   unit/image-edits-endpoint.test.js \
   unit/codex-image-usage-persistence.test.js \
   unit/dashboard-guard.test.js \

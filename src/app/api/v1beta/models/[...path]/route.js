@@ -7,6 +7,8 @@ import {
   markAccountUnavailable,
 } from "@/sse/services/auth.js";
 import { getSettings } from "@/lib/localDb";
+import { resolveClientApiKey, conflictingClientApiKeysResponse } from "@/shared/utils/clientApiKey.js";
+import { accountGeminiNativeUsage } from "@/sse/services/geminiNativeUsage.js";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
@@ -53,6 +55,8 @@ export async function OPTIONS() {
  * Gemini SSE format on the fly via transformOpenAISSEToGeminiSSE().
  */
 export async function POST(request, { params }) {
+  const { apiKey, conflict } = resolveClientApiKey(request);
+  if (conflict) return conflictingClientApiKeysResponse();
   await ensureInitialized();
 
   try {
@@ -87,7 +91,7 @@ export async function POST(request, { params }) {
     const body = await request.json();
 
     if (isGeminiNativeTtsRequest(model, body)) {
-      return await forwardGeminiNativeRequest(request, body, model, action);
+      return await forwardGeminiNativeRequest(request, body, model, action, apiKey);
     }
 
     // Streaming is determined by URL action suffix:
@@ -123,17 +127,6 @@ export async function POST(request, { params }) {
       { status: 500 }
     );
   }
-}
-
-function extractGeminiClientApiKey(request) {
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) return authHeader.slice(7);
-
-  const googleApiKey = request.headers.get("x-goog-api-key");
-  if (googleApiKey) return googleApiKey;
-
-  const url = new URL(request.url);
-  return url.searchParams.get("key");
 }
 
 function normalizeGeminiNativeModel(model) {
@@ -179,11 +172,10 @@ function buildGeminiNativeUrl(requestUrl, model, action) {
   return upstreamUrl.toString();
 }
 
-async function validateGeminiNativeClientKey(request) {
+async function validateGeminiNativeClientKey(apiKey) {
   const settings = await getSettings();
-  const apiKey = extractGeminiClientApiKey(request);
 
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey || apiKey) {
     if (!apiKey) {
       return Response.json({ error: { message: "Missing API key" } }, { status: 401 });
     }
@@ -238,8 +230,8 @@ function getSafeGeminiNativeErrorText(error) {
   return `${message} (${code})`;
 }
 
-async function forwardGeminiNativeRequest(request, body, model, action) {
-  const authError = await validateGeminiNativeClientKey(request);
+async function forwardGeminiNativeRequest(request, body, model, action, apiKey) {
+  const authError = await validateGeminiNativeClientKey(apiKey);
   if (authError) return authError;
 
   const modelId = normalizeGeminiNativeModel(model);
@@ -343,7 +335,11 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
 
     if (upstreamResponse.ok) {
       await clearAccountError(credentials.connectionId, credentials, modelId);
-      return new Response(upstreamResponse.body, {
+      const responseBody = apiKey ? accountGeminiNativeUsage(upstreamResponse, {
+        apiKey, connectionId: credentials.connectionId, model: modelId,
+        provider: "gemini", endpoint: "/v1beta/models", status: "success",
+      }) : upstreamResponse.body;
+      return new Response(responseBody, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,
         headers: corsHeadersFrom(upstreamResponse),

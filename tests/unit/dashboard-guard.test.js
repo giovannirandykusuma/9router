@@ -86,6 +86,12 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).not.toHaveBeenCalled();
   });
 
+  it("validates a supplied key on loopback instead of treating it as anonymous", async () => {
+    const response = await proxy(localRequest("/v1/chat/completions", { "x-goog-api-key": "invalid-fixture" }));
+    expect(response.status).toBe(401);
+    expect(mocks.validateApiKey).toHaveBeenCalledExactlyOnceWith("invalid-fixture");
+  });
+
   it("rejects remote Host-spoof when real peer IP is non-loopback", async () => {
     const response = await proxy(localRequest("/v1/chat/completions", {
       host: "localhost",
@@ -387,22 +393,26 @@ describe("dashboard guard MCP gateway protocol surface", () => {
   });
 });
 
-describe("dashboard guard helpers", () => {
-  it("extracts bearer API keys before x-api-key", () => {
-    const apiRequest = request("/v1/chat/completions", {
-      authorization: "Bearer bearer-key",
-      "x-api-key": "header-key",
-    });
-
-    expect(__test__.extractApiKey(apiRequest)).toBe("bearer-key");
+describe("dashboard guard API key resolution", () => {
+  it.each([false, true])("rejects conflicting API keys before authentication (loopback: %s)", async (loopback) => {
+    vi.clearAllMocks();
+    const make = loopback ? localRequest : request;
+    const response = await proxy(make("/v1/chat/completions", {
+      authorization: "Bearer bearer-key", "x-api-key": "other-key",
+    }));
+    expect(response.status).toBe(400);
+    expect(mocks.validateApiKey).not.toHaveBeenCalled();
   });
 
-  it("extracts Google API keys after x-api-key", () => {
-    const apiRequest = request("/v1beta/models?key=query-key", {
-      "x-api-key": "header-key",
-      "x-goog-api-key": "google-key",
+  it("accepts the same credential across all transport forms", () => {
+    const apiRequest = request("/v1beta/models?key=one-key&key=one-key", {
+      authorization: "Bearer one-key", "x-api-key": "one-key", "x-goog-api-key": "one-key",
     });
+    expect(__test__.extractApiKey(apiRequest)).toBe("one-key");
+  });
 
-    expect(__test__.extractApiKey(apiRequest)).toBe("header-key");
+  it("rejects conflicting repeats in a query or combined header", () => {
+    expect(__test__.extractApiKey(request("/v1beta/models?key=first&key=second"))).toBeNull();
+    expect(__test__.extractApiKey(request("/v1/models", { "x-api-key": "first, second" }))).toBeNull();
   });
 });
