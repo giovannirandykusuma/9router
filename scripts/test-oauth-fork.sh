@@ -27,6 +27,7 @@ npx --no-install vitest run \
   unit/model-context-overrides.test.js \
   unit/model-context-api.test.js \
   unit/claude-header-forwarding.test.js \
+  unit/claude-oauth-entrypoint.test.js \
   unit/claude-thinking-stream-boundaries.test.js \
   unit/codex-profiles.test.js \
   unit/combo-caps-resolver.test.js \
