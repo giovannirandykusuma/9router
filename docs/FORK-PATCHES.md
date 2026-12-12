@@ -15,7 +15,7 @@ The older patch catalog below is historical where this section supersedes it.
 | Decision | Files and reason |
 | --- | --- |
 | Keep MCP Gateway and OAuth discovery (#3803/#3804) | `src/lib/db/schema.js`, migrations `002`/`003`, `/api/mcp-gateway`, MCP key/grant storage and MCP usage detail stay on the fork. Path-based resource/issuer discovery still supports providers such as Mobbin. |
-| Keep fail-closed provider and individual-account key access (#4826) | The original `accessAllow` array and object forms remain valid. `src/shared/utils/keyAccess.js`, `src/sse/services/keyAccess.js` and `auth.js` preserve the intersection with model/combo grants. No rewriting or broadening existing rows. Codex and Claude 429-lock probes receive the same allowed IDs and auth type on both foreground and background paths and pass strict-proxy settings through refresh and usage reads. |
+| Keep fail-closed provider and individual-account key access (#4826) | The original `accessAllow` array and object forms remain valid. `src/shared/utils/keyAccess.js`, `src/sse/services/keyAccess.js` and `auth.js` preserve the intersection with model/combo grants. No rewriting or broadening existing rows. Codex and Claude 429-lock probes receive the same allowed IDs and auth type on both foreground and background paths and pass strict-proxy settings through refresh and usage reads. If a configured proxy cannot be resolved, keep the lock without making a refresh or usage request. |
 | Keep RPM, adopt upstream usage limits and expiry | `src/lib/apiKeyLimits.js` only enforces per-process `rpmLimit` (429 + `Retry-After`). The Endpoint editor saves RPM alongside upstream USD/token limits, reset period, expiry and note. `apiKeysRepo.js` and migration `005-key-limits.js` bump the fork to schema **5** and add `note`, `limitType`, `limitValue`, `limitReset`, `expiresAt`. Leave all retired daily/monthly token, monthly request and monthly budget columns on disk; the code no longer reads/enforces them. |
 | Keep Usage Reports, MCP usage, 30-day estimates and live concurrency | `src/shared/components/UsageReports.js`, the guarded report/XLSX APIs, `UsageStats.js`, and the Storm graph keep their fork behavior under the new dashboard styles. For inference keys, adopt upstream `KeyLimitStatus` and remove duplicate legacy limit meters; preserve the separate indexed 30-day summaries and MCP-specific breakdown (#4755 adapted). |
 | Keep Codex resilience; adopt upstream bootstrap | `open-sse/executors/codex.js` uses upstream handshake buffering (including `response.metadata`), failover and single-eligible-account retries. Upstream now recognizes the status-less typed `rate_limit_error`; its fixture remains covered. Retain same-account encrypted-history recovery (#2667) and a non-fallback JSON 413 for startup context overflow (#3386). Hold normal errors/output as upstream specifies; keep the exact legacy plain-text capacity markers. |
@@ -42,17 +42,18 @@ The older patch catalog below is historical where this section supersedes it.
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.
-  Fork gate: **676 passed, 2 skipped** (58 suites); the v4 fixture checks all four inference rows
+  Fork gate: **680 passed, 2 skipped** (58 suites); the v4 fixture checks all four inference rows
   plus MCP instance, key and grant rows. The RPM test admits 60 requests and rejects the 61st.
   Both Claude entrypoint cases fail before the fix and pass after it.
-- Full suite on Node 26.10.0 / Vitest 4.1.11: fork **5,581 passed, 49 failed, 14 expected failures,
+- Full suite on Node 26.10.0 / Vitest 4.1.11: fork **5,584 passed, 50 failed, 14 expected failures,
   104 skipped, 1 todo**; pristine **5,156 passed, 51 failed, 14 expected failures, 104 skipped, 1 todo**.
-  All 49 fork failures match pristine file and test names; both also reproduce the same three
-  suite errors listed below. The two pristine Claude forwarding failures pass in this fork.
+  49 fork failures match the pristine full run; the remaining priority-reorder timing failure
+  reproduces unchanged on pristine in a standalone rerun. Both reproduce the same three suite
+  errors listed below. The two pristine Claude forwarding failures pass in this fork.
 - Production build passed. In an isolated browser against the built loopback app, a synthetic key's
   RPM edit preserved its weekly token cap and all scope fields; Reports rendered and downloaded
   a valid XLSX; the live panel displayed nine synthetic requests bounded into eight Storm strands.
-- ESLint passed with zero warnings on the 45 changed files in the DB, key route, auth/probe,
+- ESLint passed with zero warnings on the 47 changed files in the DB, key route, auth/probe,
   Codex/Claude integration and unit-test scope. The broad changed-JavaScript run is **not clean**:
   139 errors / 54 warnings (vs. 142 / 55 on corresponding pristine files), with no new diagnostic
   types by path/rule/message. It includes inherited React and Next.js lint failures.
@@ -63,7 +64,7 @@ The older patch catalog below is historical where this section supersedes it.
   No real credentials, VPS access, image publishing or deployment were used.
 
 <details>
-<summary>Pristine v0.6.1 failure list (51 assertions and 3 suite errors)</summary>
+<summary>Pristine v0.6.1 failure list (51 full-run assertions, 1 reproduced flake, 3 suite errors)</summary>
 
 - `translator/golden-url-header.test.js` (7)
   - GOLDEN buildHeaders (default executor providers) cline → headers (apiKey / oauth)
@@ -133,6 +134,10 @@ The older patch catalog below is historical where this section supersedes it.
 - `unit/xai-oauth-service.test.js` (2)
   - xai/oauth service generates dashboard auth data with CLIProxyAPI PKCE size and discovered endpoints
   - xai/oauth service exchanges dashboard codes against the discovered xAI token endpoint
+
+Also reproduced on pristine, in run 4 of the standalone DB test file: `unit/db-sqlite-vs-lowdb.test.js`
+— `providerConnections: CRUD + reorder by priority` (`expected 'a' to be 'c'`). The test assumes
+the create and update JavaScript timestamps differ, but they can tie at millisecond resolution.
 
 Suite errors: `unit/db-benchmark.test.js`, `unit/embeddings.cloud.test.js`, `unit/nvidia-params.test.js`.
 
