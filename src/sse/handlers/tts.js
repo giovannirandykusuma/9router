@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse, recordPaidUsage } from "../services/paidUsage.js";
 import {
   extractApiKey, isValidApiKey,
   getProviderCredentials, markAccountUnavailable, clearAccountError,
@@ -56,7 +57,7 @@ export async function handleTts(request) {
   if (!body.input) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: input");
 
   // Per-key access control: requested target, before combo expansion.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccess(keyAccess, modelStr);
   if (keyAccessDenied) return keyAccessDenied;
 
@@ -64,7 +65,7 @@ export async function handleTts(request) {
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
     let activeModels = comboModels;
-    if (keyAccess) {
+    if (keyAccess?.restricted) {
       const pruned = await pruneComboModelsForKey(keyAccess, comboModels, modelStr);
       if (!pruned || pruned.length === 0) {
         return keyAccessDeniedResponse(keyAccess, modelStr);
@@ -102,11 +103,21 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     return errorResponse(HTTP_STATUS.FORBIDDEN, `This API key is not allowed to use provider "${provider}"`);
   }
 
+  const meteringDenied = unmeteredLimitResponse(keyAccess, "speech synthesis");
+  if (meteringDenied) return meteringDenied;
+  const record = (result, connectionId) => recordPaidUsage(keyAccess, {
+    provider, model, connectionId, endpoint: "/v1/audio/speech",
+    tokens: result.usage, meta: result.billableUnits,
+  });
+
   // noAuth providers — no credential needed
   if (!CREDENTIALED_PROVIDERS.has(provider)) {
     if (allowedConnectionIds) return keyAccessDeniedResponse(keyAccess, modelStr);
     const result = await handleTtsCore({ provider, model, input: body.input, responseFormat, language, style });
-    if (result.success) return result.response;
+    if (result.success) {
+      await record(result);
+      return result.response;
+    }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
   }
 
@@ -129,7 +140,10 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
       if (excludeConnectionIds.size === 0) {
         if (provider === "ollama-local" && !allowedConnectionIds) {
           const result = await handleTtsCore({ provider, model, input: body.input, credentials: null, responseFormat, language, style });
-          if (result.success) return result.response;
+          if (result.success) {
+            await record(result);
+            return result.response;
+          }
           return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
         }
         return errorResponse(HTTP_STATUS.BAD_REQUEST, `No credentials for provider: ${provider}`);
@@ -142,6 +156,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
 
     if (result.success) {
+      await record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, model);
       return result.response;
     }

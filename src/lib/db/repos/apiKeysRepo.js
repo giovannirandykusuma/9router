@@ -145,10 +145,16 @@ export async function validateApiKey(key) {
 
 /** Spend of `key` in its limit's current reset period: { cost, tokens }. */
 export async function getApiKeyPeriodUsage(key, reset, now = new Date()) {
-  const db = await getAdapter();
+  return readApiKeyPeriodUsage(await getAdapter(), key, reset, now);
+}
+
+export function readApiKeyPeriodUsage(db, key, reset, now = new Date()) {
   const { start } = limitPeriodBounds(reset, now);
   const row = db.get(
-    `SELECT COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(promptTokens + completionTokens), 0) AS tokens
+    `SELECT COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(MAX(promptTokens + completionTokens,
+       CASE WHEN endpoint = '/v1beta/models' AND json_valid(tokens)
+         THEN COALESCE(CAST(json_extract(tokens, '$.total_tokens') AS INTEGER), 0)
+         ELSE 0 END)), 0) AS tokens
      FROM usageHistory WHERE apiKey = ?${start ? " AND timestamp >= ?" : ""}`,
     start ? [key, start.toISOString()] : [key]
   );

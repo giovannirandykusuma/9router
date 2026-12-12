@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse, recordPaidUsage, hasFlatWebPrice, reserveWebUsage } from "../services/paidUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -85,12 +86,12 @@ export async function handleSearch(request) {
 
   // Per-key access control: the provider IS the model here, so a
   // restricted key needs the provider id (or the combo) on its list.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessProvider(keyAccess, providerInput, comboModels);
   if (keyAccessDenied) return keyAccessDenied;
   if (comboModels) {
     let activeModels = comboModels;
-    if (keyAccess) {
+    if (keyAccess?.restricted) {
       const pruned = await pruneComboModelsForKey(keyAccess, comboModels, providerInput, true);
       if (!pruned || pruned.length === 0) {
         return keyAccessDeniedResponse(keyAccess, providerInput);
@@ -151,6 +152,22 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     return errorResponse(HTTP_STATUS.BAD_REQUEST, `Provider ${providerId} does not support web search`);
   }
 
+  // Some provider modes do extra, variably priced work beyond the catalog base rate.
+  const flatRate = hasFlatWebPrice(providerConfig) && !["exa", "linkup"].includes(providerId)
+    && !(providerId === "youcom" && body.content_options?.full_page);
+  const meteringDenied = unmeteredLimitResponse(keyAccess, "web search", { usd: flatRate });
+  if (meteringDenied) return meteringDenied;
+  const reserve = (connectionId) => reserveWebUsage(keyAccess, {
+    provider: providerId, model: "search", endpoint: "/v1/search", connectionId, cost: providerConfig?.costPerQuery,
+  });
+  const record = (result, connectionId) => keyAccess?.limit ? null : recordPaidUsage(keyAccess, {
+    provider: providerId, model: result.data?.answer?.model || "search", connectionId, endpoint: "/v1/search",
+    measuredCostUsd: result.data?.answer ? undefined : result.data?.usage?.search_cost_usd,
+    tokens: result.tokens,
+    meta: { queries: 1, providerCredits: result.data?.usage?.provider_credits_used,
+      llmTokens: result.data?.usage?.llm_tokens },
+  });
+
   if (providerInput !== providerId) {
     log.info("ROUTING", `${providerInput} → ${providerId}`);
   } else {
@@ -176,14 +193,17 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
   if (resolvedProvider.noAuth) {
     if (allowedConnectionIds && !allowedConnectionIds.has("noauth")) return keyAccessDeniedResponse(keyAccess, providerInput);
     log.info("AUTH", `\x1b[32m${providerId} no-auth mode\x1b[0m`);
+    const debitDenied = await reserve();
+    if (debitDenied) return debitDenied;
     const result = await handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
+      allowChatFallback: !keyAccess?.limit,
       credentials: null,
       log
     });
-    if (result.success) return result.response;
+    if (result.success) await record(result);
     return result.response;
   }
 
@@ -233,12 +253,15 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
 
+    const debitDenied = await reserve(credentials.connectionId);
+    if (debitDenied) return debitDenied;
     const refreshedCredentials = await checkAndRefreshToken(providerId, credentials);
 
     const result = await handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
+      allowChatFallback: !keyAccess?.limit,
       credentials: refreshedCredentials,
       log,
       onCredentialsRefreshed: async (newCreds) => {
@@ -254,7 +277,10 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success) {
+      await record(result, credentials.connectionId);
+      return result.response;
+    }
 
     const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, credentialProviderId, searchLockKey);
 

@@ -1,3 +1,4 @@
+import { readApiKeyPeriodUsage } from "./apiKeysRepo.js";
 import { EventEmitter } from "events";
 import { createActiveRequestTracker } from "../../activeRequests.js";
 import { getAdapter } from "../driver.js";
@@ -208,15 +209,20 @@ export async function getActiveRequests() {
   return { activeRequests, recentRequests, errorProvider, pending };
 }
 
-export async function saveRequestUsage(entry) {
+export async function saveRequestUsage(entry, { usdLimit, requireDurable } = {}) {
+  let persisted = false;
   try {
     const db = await getAdapter();
+
+    // sql.js only schedules a later file save; it cannot acknowledge a durable debit.
+    if ((usdLimit || requireDurable) && db.driver === "sql.js") return false;
 
     // Capture before asynchronous pricing so a concurrent key rename/delete
     // cannot erase the identity of a write already being recorded.
     const identity = resolveUsageKey(db, entry.apiKey, entry.provider);
     if (!entry.timestamp) entry.timestamp = new Date().toISOString();
-    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+    entry.cost = Number.isFinite(entry.measuredCostUsd) && entry.measuredCostUsd >= 0
+      ? entry.measuredCostUsd : await calculateCost(entry.provider, entry.model, entry.tokens);
 
     const tokens = entry.tokens || {};
     const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
@@ -226,8 +232,9 @@ export async function saveRequestUsage(entry) {
 
     // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
     // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
-    db.transaction(() => {
-      const existing = db.get(
+    const allowed = db.transaction(() => {
+      if (usdLimit && readApiKeyPeriodUsage(db, entry.apiKey, usdLimit.reset).cost >= usdLimit.value) return false;
+      const existing = !entry.distinctRequest && db.get(
         `SELECT id, endpoint FROM usageHistory
          WHERE timestamp = ?
            AND COALESCE(provider, '') = COALESCE(?, '')
@@ -277,6 +284,8 @@ export async function saveRequestUsage(entry) {
       inserted = true;
     });
 
+    if (allowed === false) return "quota_exceeded";
+    persisted = true;
     if (inserted) {
       pushToRing(entry);
       scheduleStatsEvent("update", 250);
@@ -284,6 +293,7 @@ export async function saveRequestUsage(entry) {
   } catch (e) {
     console.error("Failed to save usage stats:", e);
   }
+  return persisted;
 }
 
 // Dashboard summaries stay off the key-validation hot path. Bounds and key predicates

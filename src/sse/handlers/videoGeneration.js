@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse, recordPaidUsage } from "../services/paidUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -123,7 +124,7 @@ export async function handleVideoCreate(request, action) {
 
   // Per-key access control: the routed provider/model must be listed. A body
   // we cannot read a model from (multipart) is denied for restricted keys.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessResolved(
     keyAccess, bodyInfo.parsed?.model ? String(bodyInfo.parsed.model) : "", provider, model
   );
@@ -142,6 +143,13 @@ export async function handleVideoCreate(request, action) {
     forwardBody = JSON.stringify({ ...bodyInfo.parsed, model });
   }
 
+  const meteringDenied = unmeteredLimitResponse(keyAccess, "video generation");
+  if (meteringDenied) return meteringDenied;
+  const record = (result, connectionId) => recordPaidUsage(keyAccess, {
+    provider, model, connectionId, endpoint: "/v1/videos",
+    tokens: result.usage, meta: { jobsAccepted: 1, ...result.billableUnits },
+  });
+
   const preferredConnectionId = request.headers.get("x-connection-id") || null;
   const idempotencyKey = request.headers.get("idempotency-key") || null;
 
@@ -158,7 +166,10 @@ export async function handleVideoCreate(request, action) {
       signal: request.signal,
       log,
     });
-    if (result.success) return result.response;
+    if (result.success) {
+      await record(result);
+      return result.response;
+    }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Video generation failed");
   }
 
@@ -205,6 +216,7 @@ export async function handleVideoCreate(request, action) {
     });
 
     if (result.success) {
+      await record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, model);
       log.info("VIDEO", `${provider.toUpperCase()} | ${action} accepted (connection ${credentials.connectionId})`);
       return withConnectionHeader(result.response, credentials.connectionId);
@@ -245,7 +257,7 @@ export async function handleVideoGet(request, requestId) {
   // Polls have no trustworthy model identity. Until jobs have persisted ownership,
   // model/combo-restricted keys cannot authorize this operation. Empty policies
   // also deny; provider/account-only policies can be checked against credentials.
-  if (keyAccess && (keyAccess.allow.length > 0 ||
+  if (keyAccess?.restricted && (keyAccess.allow.length > 0 ||
       (!keyAccess.allowedProviders.length && !keyAccess.allowedConnections.length))) {
     return errorResponse(HTTP_STATUS.FORBIDDEN, "This API key cannot authorize a video job without a verified model");
   }

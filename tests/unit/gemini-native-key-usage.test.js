@@ -67,8 +67,8 @@ it.each(["Bearer", "x-api-key", "x-goog-api-key", "query"])("validates, attribut
     .toEqual([{ apiKeyId: id, promptTokens: 3, completionTokens: 2 }]);
 });
 
-it.each([false, true])("records successful native TTS once and enforces the next spend cap (stream: %s)", async (stream) => {
-  const { key } = await db.createApiKey(`Spend ${stream}`, "fixture", { limit: { type: "tokens", value: 5, reset: "daily" } });
+it.each([false, true])("records successful native TTS once (stream: %s)", async (stream) => {
+  const { key } = await db.createApiKey(`Usage ${stream}`, "fixture");
   let wire;
   if (stream) {
     wire = `: keepalive\r\n\r\ndata: ${JSON.stringify({ usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1 } })}\r\n\r\ndata: ${JSON.stringify(data)}\r\n\r\n`;
@@ -84,9 +84,6 @@ it.each([false, true])("records successful native TTS once and enforces the next
   else expect(await response.json()).toEqual(data);
   expect(await db.getApiKeyPeriodUsage(key, "daily")).toMatchObject({ tokens: 5 });
   expect(adapter.get("SELECT COUNT(*) AS count FROM usageHistory WHERE apiKey = ?", [key]).count).toBe(1);
-  const denied = await send(key, "x-goog-api-key", stream);
-  expect(denied.status).toBe(429);
-  expect((await denied.json()).error.code).toBe("quota_exceeded");
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -99,13 +96,133 @@ it("rejects conflicting credentials before validating, metering, or looking up a
 });
 
 
-it("uses recorded Gemini TTS tokens for USD limits when model pricing is configured", async () => {
+it("prices observed Gemini TTS tokens when model pricing is configured", async () => {
   await db.updatePricing({ gemini: { [model]: { input: 1, output: 2 } } });
-  const { key } = await db.createApiKey("USD", "fixture", { limit: { type: "usd", value: 0.000006, reset: "daily" } });
+  const { key } = await db.createApiKey("USD usage", "fixture");
   const first = await send(key, "x-goog-api-key");
   expect(first.status).toBe(200);
   await first.json();
   expect((await db.getApiKeyPeriodUsage(key, "daily")).cost).toBeCloseTo(0.000007, 12);
-  expect((await send(key, "x-goog-api-key")).status).toBe(429);
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("extracts metadata after large inline audio without changing bytes (SSE: %s)", async (stream) => {
+  const { key } = await db.createApiKey(`Large ${stream}`, "fixture");
+  const start = `${stream ? "data: " : ""}{"candidates":[{"inlineData":{"data":"`;
+  const audioChunk = "A".repeat(64 * 1024);
+  const end = `"}}],"usageMetadata":${JSON.stringify(usage)}}${stream ? "\r\n\r\n" : ""}`;
+  let chunk = -1;
+  const encoder = new TextEncoder();
+  mocks.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ pull(controller) {
+    if (chunk === -1) controller.enqueue(encoder.encode(start));
+    else if (chunk < 257) controller.enqueue(encoder.encode(audioChunk));
+    else if (chunk === 257) controller.enqueue(encoder.encode(end));
+    else controller.close();
+    chunk++;
+  } }), { headers: { "Content-Type": stream ? "text/event-stream" : "application/json" } }));
+  const response = await send(key, "Bearer", stream);
+  expect(response.status).toBe(200);
+  let size = 0;
+  for await (const bytes of response.body) size += bytes.length;
+  expect(size).toBe(start.length + audioChunk.length * 257 + end.length);
+  expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(5);
+});
+
+it.each(["cancel", "upstream error"])("persists observed usage exactly once on %s", async (interruption) => {
+  const { key } = await db.createApiKey(interruption, "fixture");
+  let source;
+  const cancelled = vi.fn();
+  mocks.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) {
+    source = controller;
+    controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`));
+  }, cancel: cancelled }), { headers: { "Content-Type": "text/event-stream" } }));
+  const response = await send(key, "Bearer", true);
+  const reader = response.body.getReader();
+  expect((await reader.read()).done).toBe(false);
+  if (interruption === "cancel") {
+    await reader.cancel();
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  } else {
+    source.error(new Error("fixture interrupted"));
+    await expect(reader.read()).rejects.toThrow("fixture interrupted");
+  }
+  expect(adapter.all("SELECT status, promptTokens, completionTokens FROM usageHistory WHERE apiKey = ?", [key]))
+    .toEqual([{ status: "interrupted", promptTokens: 3, completionTokens: 2 }]);
+});
+
+
+it("stores a provider-reported total larger than input plus output without inventing a split", async () => {
+  const { key } = await db.createApiKey("Gemini total", "fixture");
+  mocks.fetch.mockResolvedValueOnce(Response.json({ ...data, usageMetadata: { ...usage, totalTokenCount: 7 } }));
+  const res = await send(key, "Bearer");
+  expect(res.status).toBe(200);
+  await res.text();
+  expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(7);
+  expect(adapter.get("SELECT promptTokens, completionTokens FROM usageHistory WHERE apiKey = ?", [key]))
+    .toEqual({ promptTokens: 3, completionTokens: 2 });
+});
+
+
+it.each([false, true])("debits estimated input when no metadata arrives (interrupted: %s)", async (interrupted) => {
+  const { key } = await db.createApiKey(`No Gemini metadata ${interrupted}`, "fixture", { limit: { type: "tokens", value: 5, reset: "daily" } });
+  let controller;
+  if (interrupted) {
+    mocks.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(stream) {
+      controller = stream;
+      stream.enqueue(new TextEncoder().encode('data: {"candidates":[]}\n\n'));
+    } }), { headers: { "Content-Type": "text/event-stream" } }));
+  } else {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ candidates: data.candidates }));
+  }
+  const response = await send(key, "Bearer", interrupted);
+  expect(response.status).toBe(200);
+  if (interrupted) {
+    const reader = response.body.getReader();
+    await reader.read();
+    controller.error(new Error("stopped before metadata"));
+    await expect(reader.read()).rejects.toThrow("stopped before metadata");
+  } else {
+    expect(await response.json()).toEqual({ candidates: data.candidates });
+  }
+  const row = adapter.get("SELECT promptTokens, completionTokens, status, meta FROM usageHistory WHERE apiKey = ?", [key]);
+  expect(row.promptTokens).toBeGreaterThanOrEqual(5);
+  expect(row.completionTokens).toBe(0);
+  expect(row.status).toBe(interrupted ? "interrupted" : "success");
+  expect(JSON.parse(row.meta)).toMatchObject({ estimatedInputTokens: true });
+  expect((await send(key, "Bearer", interrupted)).status).toBe(429);
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it("denies an unexhausted USD cap even with pricing because usage may report only a total", async () => {
+  await db.updatePricing({ gemini: { [model]: { input: 1, output: 2 } } });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ candidates: data.candidates, usageMetadata: { totalTokenCount: 5 } }));
+  const { key } = await db.createApiKey("Gemini USD", "fixture", { limit: { type: "usd", value: 10, reset: "daily" } });
+  const response = await send(key, "Bearer");
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("usage_metering_unavailable");
+  expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  mocks.fetch.mockReset();
+});
+
+it("blocks a capped key after a failed native debit and replays it before checking the cap", async () => {
+  const { key } = await db.createApiKey("Gemini storage failure", "fixture", { limit: { type: "tokens", value: 5, reset: "daily" } });
+  const run = adapter.run.bind(adapter);
+  const failed = vi.spyOn(adapter, "run").mockImplementation((sql, ...args) => {
+    if (sql.startsWith("INSERT INTO usageDaily")) throw new Error("synthetic usage write failure");
+    return run(sql, ...args);
+  });
+  try {
+    const response = await send(key, "Bearer");
+    await expect(response.text()).rejects.toThrow("Gemini usage debit could not be saved");
+    expect((await send(key, "Bearer")).status).toBe(503);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(await db.getApiKeyPeriodUsage(key, "daily")).toEqual({ cost: 0, tokens: 0 });
+  } finally {
+    failed.mockRestore();
+  }
+  expect((await send(key, "Bearer")).status).toBe(429);
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(5);
+  expect(adapter.get("SELECT COUNT(*) AS count FROM usageHistory WHERE apiKey = ?", [key]).count).toBe(1);
 });

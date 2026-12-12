@@ -1,3 +1,6 @@
+import { getAdapter } from "@/lib/db/driver.js";
+import { usageWriteUnavailable } from "@/sse/services/requiredUsage.js";
+import { unmeteredLimitResponse } from "@/sse/services/paidUsage.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import { enforceApiKeyLimits } from "@/lib/apiKeyLimits.js";
 import {
@@ -8,7 +11,7 @@ import {
 } from "@/sse/services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { resolveClientApiKey, conflictingClientApiKeysResponse } from "@/shared/utils/clientApiKey.js";
-import { accountGeminiNativeUsage } from "@/sse/services/geminiNativeUsage.js";
+import { accountGeminiNativeUsage, saveGeminiNativeUsage } from "@/sse/services/geminiNativeUsage.js";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
@@ -241,12 +244,19 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
 
   // Per-key access control: this path calls Gemini directly (not via handleChat),
   // so restricted keys are checked here, before any credential lookup.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessResolved(keyAccess, model, "gemini", modelId);
   const allowedConnectionIds = await getAllowedConnectionIdsForProvider(keyAccess, "gemini");
   if (keyAccessDenied) return keyAccessDenied;
+  // Partial or absent metadata cannot be converted into a reliable USD debit.
+  // Token caps can instead debit a conservative input estimate if needed.
+  const tokenCapped = keyAccess?.limit?.type === "tokens";
+  const meteringDenied = tokenCapped ? null : unmeteredLimitResponse(keyAccess, "native Gemini speech synthesis");
+  if (meteringDenied) return meteringDenied;
   const excludeConnectionIds = new Set();
   const bodyText = JSON.stringify(body);
+  const fallbackTokens = tokenCapped ? Math.max(1, Math.ceil(Buffer.byteLength(bodyText) / 3)) : 0;
+  if (tokenCapped && (await getAdapter()).driver === "sql.js") return usageWriteUnavailable();
   let lastError = null;
   let lastStatus = null;
 
@@ -284,6 +294,8 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
       return Response.json({ error: { message: "Client closed request" } }, { status: 499 });
     }
 
+    const usageEntry = { apiKey, connectionId: credentials.connectionId, model: modelId,
+      provider: "gemini", endpoint: "/v1beta/models", status: "success" };
     request.signal?.addEventListener("abort", abortAttempt, { once: true });
     console.log(`[GEMINI_NATIVE] start model=${modelId} action=${action} conn=${safeConnection} body=${Buffer.byteLength(bodyText)}B timeout=${GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS}`);
 
@@ -299,6 +311,7 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
         signal: attemptController.signal,
       });
     } catch (error) {
+      if (fallbackTokens && !await saveGeminiNativeUsage(usageEntry, null, fallbackTokens, true)) return usageWriteUnavailable();
       const durationMs = Date.now() - startedAt;
       if (request.signal?.aborted && !timedOut) {
         console.log(`[GEMINI_NATIVE] client aborted model=${modelId} ms=${durationMs} conn=${safeConnection}`);
@@ -317,7 +330,7 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
         modelId
       );
 
-      if (shouldFallback) {
+      if (shouldFallback && !fallbackTokens) {
         excludeConnectionIds.add(credentials.connectionId);
         lastError = errorText;
         lastStatus = status;
@@ -335,10 +348,9 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
 
     if (upstreamResponse.ok) {
       await clearAccountError(credentials.connectionId, credentials, modelId);
-      const responseBody = apiKey ? accountGeminiNativeUsage(upstreamResponse, {
-        apiKey, connectionId: credentials.connectionId, model: modelId,
-        provider: "gemini", endpoint: "/v1beta/models", status: "success",
-      }) : upstreamResponse.body;
+      if (fallbackTokens && !upstreamResponse.body
+        && !await saveGeminiNativeUsage(usageEntry, null, fallbackTokens, false)) return usageWriteUnavailable();
+      const responseBody = apiKey ? accountGeminiNativeUsage(upstreamResponse, usageEntry, fallbackTokens) : upstreamResponse.body;
       return new Response(responseBody, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,

@@ -1,3 +1,4 @@
+import { extractUsage } from "../../utils/usageTracking.js";
 /**
  * Wrap chat-completions endpoints (with built-in web search) into the unified
  * /v1/search response format. Supports gemini, antigravity, openai, xai, kimi,
@@ -534,6 +535,7 @@ export async function handleChatSearch({
   return {
     success: true,
     status: 200,
+    tokens: extractUsage(data?.response ?? data),
     data: {
       provider,
       query,

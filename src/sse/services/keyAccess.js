@@ -1,3 +1,4 @@
+import { recoverRequiredUsage, usageWriteUnavailable } from "./requiredUsage.js";
 // Per-API-key access control for the /v1/* inference keys.
 //
 // Two modes per key: UNRESTRICTED (default — exactly today's behaviour) or
@@ -75,21 +76,23 @@ export async function checkKeyLimits(record, now = new Date()) {
 
 /**
  * Access context for the request's key, or null when the request is
- * unrestricted and within limits (no key, unknown key, or an unrestricted key
- * that is neither expired nor over its limit). `denied` is the limit Response
+ * anonymous or unknown, or an unrestricted key within limits (unless metering is requested). `denied` is the limit Response
  * every enforce* gate returns first. Keys are only authenticated elsewhere
  * (middleware / requireApiKey); this decides what an identified key may call.
  */
-export async function getKeyAccessContext(request) {
+export async function getKeyAccessContext(request, { metering = false } = {}) {
   const { apiKey, conflict } = resolveClientApiKey(request);
   if (conflict) return { denied: conflictingClientApiKeysResponse() };
   if (!apiKey) return null;
   const record = await getApiKeyByKey(apiKey);
   if (!record) return null;
-  const denied = await checkKeyLimits(record);
+  const denied = record.limit && !await recoverRequiredUsage(apiKey)
+    ? usageWriteUnavailable() : await checkKeyLimits(record);
   const restricted = !!record.access?.restricted;
-  if (!restricted && !denied) return null;
+  if (!restricted && !denied && !metering) return null;
   return {
+    apiKey,
+    limit: record.limit,
     keyId: record.id,
     keyName: record.name || record.id,
     restricted,
@@ -246,6 +249,35 @@ export async function filterAdapterModels(ctx, augmented, original) {
     else log.info("AUTH", `key-access: key "${ctx.keyName}" skips adapter model "${m}" (not allowed)`);
   }
   return out;
+}
+
+/** Providers whose live catalogs may be contacted, before selecting an account. */
+export async function getDiscoveryProviders(ctx) {
+  if (!ctx?.restricted) return null;
+  if (!ctx.allow.length) return hasResourceScope(ctx) ? null : new Set();
+  const sets = await getAllowSets(ctx);
+  const providers = new Set();
+  const seen = new Set();
+  for (const model of sets.models) providers.add(model.split("/", 1)[0]);
+  for (const provider of sets.providers) providers.add(provider);
+  async function visit(target, providerAsModel) {
+    const key = `${providerAsModel}:${target}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const nested = await getComboModels(target);
+    if (nested) {
+      for (const member of nested) await visit(member, providerAsModel);
+    } else {
+      const provider = providerAsModel ? resolveProviderId(target) : (await getModelInfo(target))?.provider;
+      if (provider) providers.add(lower(provider));
+    }
+  }
+  for (const combo of await getCombos()) {
+    if (!sets.combos.has(lower(combo.name))) continue;
+    const providerAsModel = combo.kind === "webSearch" || combo.kind === "webFetch";
+    for (const target of combo.models || []) await visit(target, providerAsModel);
+  }
+  return providers;
 }
 
 /** /v1/models: a restricted key sees only the combos and models it may call. */

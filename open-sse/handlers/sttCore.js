@@ -1,3 +1,4 @@
+import { extractUsage } from "../utils/usageTracking.js";
 import { Buffer } from "node:buffer";
 import { createErrorResult } from "../utils/error.js";
 import { transcribeGeminiLive } from "./geminiLiveStt.js";
@@ -91,12 +92,13 @@ async function transcribeXai(cfg, file, model, token, formData, signal, proxyOpt
   }
   const data = await res.json().catch(() => null);
   if (typeof data?.text !== "string") return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "xAI did not return a transcript");
-  if (responseFormat === "text") return textResponse(data.text);
+  const billableUnits = durationUnits(data.duration);
+  if (responseFormat === "text") return { ...textResponse(data.text), billableUnits };
   if (responseFormat === "verbose_json" && Array.isArray(data.words)) {
     const words = data.words.map((word) => typeof word?.text === "string" ? { ...word, word: word.text } : word);
-    return jsonResponse({ ...data, words });
+    return { ...jsonResponse({ ...data, words }), billableUnits };
   }
-  return jsonResponse(data);
+  return { ...jsonResponse(data), billableUnits };
 }
 
 // Deepgram: raw binary POST + model query param
@@ -118,7 +120,7 @@ async function transcribeDeepgram(cfg, file, model, token, formData) {
   if (!res.ok) return upstreamError(res);
   const data = await res.json();
   const text = data.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "";
-  return jsonResponse({ text });
+  return { ...jsonResponse({ text }), billableUnits: durationUnits(data.metadata?.duration) };
 }
 
 // AssemblyAI: upload → submit → poll (max 120s)
@@ -145,7 +147,7 @@ async function transcribeAssemblyAI(cfg, file, model, token) {
     const poll = await fetch(`${cfg.baseUrl}/${id}`, { headers: auth });
     if (!poll.ok) continue;
     const r = await poll.json();
-    if (r.status === "completed") return jsonResponse({ text: r.text || "" });
+    if (r.status === "completed") return { ...jsonResponse({ text: r.text || "" }), billableUnits: durationUnits(r.audio_duration) };
     if (r.status === "error") return createErrorResult(500, r.error || "AssemblyAI failed");
   }
   return createErrorResult(504, "AssemblyAI timeout after 120s");
@@ -302,7 +304,16 @@ async function transcribeOpenAICompatible(cfg, file, model, token, formData) {
   if (!res.ok) return upstreamError(res);
   const ct = res.headers.get("content-type") || "application/json";
   const txt = await res.text();
-  return { success: true, response: new Response(txt, { status: 200, headers: { "Content-Type": ct, "Access-Control-Allow-Origin": "*" } }) };
+  let data;
+  if (ct.includes("json")) {
+    try { data = JSON.parse(txt); } catch { /* Preserve the provider body. */ }
+  }
+  return { success: true, usage: extractUsage(data), billableUnits: durationUnits(data?.duration ?? data?.usage?.seconds),
+    response: new Response(txt, { status: 200, headers: { "Content-Type": ct, "Access-Control-Allow-Origin": "*" } }) };
+}
+
+function durationUnits(seconds) {
+  return Number.isFinite(seconds) && seconds >= 0 ? { audioSeconds: seconds } : undefined;
 }
 
 function jsonResponse(obj) {

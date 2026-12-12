@@ -1,3 +1,4 @@
+import { extractUsage } from "../../utils/usageTracking.js";
 // Gemini TTS — generateContent with AUDIO modality returns PCM L16, wrap as WAV
 import { Buffer } from "node:buffer";
 import { PROVIDER_MEDIA, PROVIDER_MODELS } from "../../providers/index.js";
@@ -85,7 +86,7 @@ export default {
       throw new Error(`Gemini TTS returned no audio (finishReason: ${reason}, voice: ${voiceId}, model: ${modelId})`);
     }
     const wav = pcmToWav(Buffer.from(b64, "base64"));
-    return { base64: wav.toString("base64"), format: "wav" };
+    return { base64: wav.toString("base64"), format: "wav", usage: extractUsage(data) };
   },
 };
 

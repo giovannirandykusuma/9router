@@ -98,6 +98,9 @@ export default {
     }
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 1024) throw new Error("ElevenLabs TTS returned empty audio");
-    return { base64: Buffer.from(buf).toString("base64"), format: out.format };
+    const header = res.headers.get("character-cost");
+    const credits = header == null ? NaN : Number(header);
+    return { base64: Buffer.from(buf).toString("base64"), format: out.format,
+      billableUnits: Number.isFinite(credits) && credits >= 0 ? { providerCredits: credits } : undefined };
   },
 };

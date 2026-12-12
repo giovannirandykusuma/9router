@@ -174,7 +174,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
  * @param {object|null} options.credentials  Provider credentials
  * @param {object}   [options.log]           Logger
  */
-export async function handleSearchCore({ body, provider, providerConfig, credentials, log }) {
+export async function handleSearchCore({ body, provider, providerConfig, credentials, log, allowChatFallback = true }) {
   const globalStartTime = Date.now();
 
   // 1. Sanitize query
@@ -206,11 +206,11 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
     return errorResult(400, `Provider ${provider.id} does not support web search`);
   }
 
-  if (result.success) return successResult(result.data);
+  if (result.success) return { ...successResult(result.data), tokens: result.tokens };
 
   // 3. Failover within global timeout for retriable errors
   if (
-    !NON_RETRIABLE.has(result.status || 0) &&
+    allowChatFallback && !NON_RETRIABLE.has(result.status || 0) &&
     Date.now() - globalStartTime < GLOBAL_TIMEOUT_MS &&
     provider.searchViaChat &&
     providerConfig
@@ -224,7 +224,7 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
       credentials,
       log
     });
-    if (fallback.success) return successResult(fallback.data);
+    if (fallback.success) return { ...successResult(fallback.data), tokens: fallback.tokens };
   }
 
   return errorResult(result.status || 502, result.error || "Search failed");

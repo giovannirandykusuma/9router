@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse, recordPaidUsage } from "../services/paidUsage.js";
 import {
   extractApiKey, isValidApiKey,
   getProviderCredentials, markAccountUnavailable, clearAccountError,
@@ -70,7 +71,7 @@ export async function handleStt(request) {
   if (provider === "codex" && model !== "transcribe") return errorResponse(400, "Use model cx/transcribe for Codex STT");
 
   // Per-key access control: checked before any credential lookup.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessResolved(keyAccess, modelStr, provider, model);
   if (keyAccessDenied) return keyAccessDenied;
 
@@ -80,6 +81,13 @@ export async function handleStt(request) {
     return errorResponse(HTTP_STATUS.FORBIDDEN, `This API key is not allowed to use provider "${provider}"`);
   }
 
+  const meteringDenied = unmeteredLimitResponse(keyAccess, "transcription");
+  if (meteringDenied) return meteringDenied;
+  const record = (result, connectionId) => recordPaidUsage(keyAccess, {
+    provider, model, connectionId, endpoint: "/v1/audio/transcriptions",
+    tokens: result.usage, meta: result.billableUnits,
+  });
+
   log.info("ROUTING", `Provider: ${provider}, Model: ${model}`);
 
   const modelTransport = await resolveCustomModelTransport(provider, model);
@@ -88,7 +96,10 @@ export async function handleStt(request) {
   if (!CREDENTIALED_PROVIDERS.has(provider)) {
     if (allowedConnectionIds) return errorResponse(HTTP_STATUS.FORBIDDEN, "This API key requires a selected provider account");
     const result = await handleSttCore({ provider, model, formData, sttConfig: AI_PROVIDERS[provider]?.sttConfig, transport: modelTransport });
-    if (result.success) return result.response;
+    if (result.success) {
+      await record(result);
+      return result.response;
+    }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "STT failed");
   }
 
@@ -131,6 +142,7 @@ export async function handleStt(request) {
         if (credentials.accessToken !== previous) result = await handleSttCore({ ...args, credentials });
       }
       if (result.success) {
+        await record(result, credentials.connectionId);
         if (isCodex) await clearAccountError(credentials.connectionId, credentials, model);
         return result.response;
       }

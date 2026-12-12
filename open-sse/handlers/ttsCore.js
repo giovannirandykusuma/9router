@@ -61,7 +61,8 @@ export async function handleTtsCore({ provider, model, input, credentials, respo
       const result = await adapter.synthesize(input.trim(), model, credentials, responseFormat, { language, style, options });
       // Adapter may return a full {success, response} (legacy) or {base64, format}
       if (result.success !== undefined) return result;
-      return createTtsResponse(result.base64, result.format, responseFormat);
+      return { ...createTtsResponse(result.base64, result.format, responseFormat),
+        usage: result.usage, billableUnits: result.billableUnits };
     }
 
     // Generic config-driven (hyperbolic, deepgram, nvidia, huggingface, inworld, cartesia, playht, coqui, tortoise, qwen, ...)

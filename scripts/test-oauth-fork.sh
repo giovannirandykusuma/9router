@@ -46,6 +46,8 @@ npx --no-install vitest run \
   unit/key-access-handlers.test.js \
   unit/key-access-migration.test.js \
   unit/scoped-catalog-credentials.test.js \
+  unit/scoped-voice-catalog.test.js \
+  unit/paid-inference-key-usage.test.js \
   unit/gemini-native-endpoint.test.js \
   unit/gemini-native-key-usage.test.js \
   unit/image-edits-endpoint.test.js \

@@ -9,7 +9,7 @@ import {
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
-import { getKeyAccessContext, filterModelsListForKey, getAllowedConnectionIdsForProvider } from "@/sse/services/keyAccess.js";
+import { getKeyAccessContext, getDiscoveryProviders, filterModelsListForKey, getAllowedConnectionIdsForProvider } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -376,6 +376,7 @@ export async function buildModelsList(kindFilter, options = {}) {
   const hasAccountScope = !!keyAccess?.allowedConnections?.length;
   if (keyAccess?.denied || (keyAccess?.restricted && !keyAccess.allow?.length
       && !keyAccess.allowedProviders?.length && !hasAccountScope)) return [];
+  const discoveryProviders = skipDynamicFetch ? null : await getDiscoveryProviders(keyAccess);
   const scopeByProvider = new Map();
   const connectionAllowed = async (provider, id) => {
     if (!scopeByProvider.has(provider)) {
@@ -548,7 +549,11 @@ export async function buildModelsList(kindFilter, options = {}) {
           )
         : providerModels.map((model) => model.id);
 
-      if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch) {
+      const discover = !skipDynamicFetch
+        && (!discoveryProviders || discoveryProviders.has(providerId.toLowerCase()))
+        && (options.targetIdentifier == null || options.targetIdentifier.split("/", 1)[0] === outputAlias)
+        && !combosByName.has(options.targetIdentifier);
+      if (isCompatibleProvider && rawModelIds.length === 0 && discover) {
         rawModelIds = await fetchCompatibleModelIds(conn);
       }
 
@@ -556,7 +561,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !skipDynamicFetch && !hasExplicitEnabledModels) {
+      if (liveResolver && discover && !hasExplicitEnabledModels) {
         try {
           const live = await liveResolver(conn);
           if (live?.models?.length) {

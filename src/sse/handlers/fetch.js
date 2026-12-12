@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse, recordPaidUsage, hasFlatWebPrice, reserveWebUsage } from "../services/paidUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -105,12 +106,12 @@ export async function handleFetch(request) {
 
   // Per-key access control: the provider IS the model here, so a
   // restricted key needs the provider id (or the combo) on its list.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessProvider(keyAccess, providerInput, comboModels);
   if (keyAccessDenied) return keyAccessDenied;
   if (comboModels) {
     let activeModels = comboModels;
-    if (keyAccess) {
+    if (keyAccess?.restricted) {
       const pruned = await pruneComboModelsForKey(keyAccess, comboModels, providerInput, true);
       if (!pruned || pruned.length === 0) {
         return keyAccessDeniedResponse(keyAccess, providerInput);
@@ -159,6 +160,17 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     return errorResponse(HTTP_STATUS.BAD_REQUEST, `Provider ${providerId} does not support web fetch`);
   }
 
+  const meteringDenied = unmeteredLimitResponse(keyAccess, "web fetch", { usd: hasFlatWebPrice(providerConfig) });
+  if (meteringDenied) return meteringDenied;
+  const reserve = (connectionId) => reserveWebUsage(keyAccess, {
+    provider: providerId, model: "fetch", endpoint: "/v1/web/fetch", connectionId, cost: providerConfig?.costPerQuery,
+  });
+  const record = (result, connectionId) => keyAccess?.limit ? null : recordPaidUsage(keyAccess, {
+    provider: providerId, model: "fetch", connectionId, endpoint: "/v1/web/fetch",
+    measuredCostUsd: result.data?.usage?.fetch_cost_usd,
+    meta: { queries: 1, providerCredits: result.data?.usage?.provider_credits_used },
+  });
+
   if (providerInput !== providerId) {
     log.info("ROUTING", `${providerInput} → ${providerId}`);
   } else {
@@ -169,6 +181,8 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
   if (resolvedProvider.noAuth) {
     if (allowedConnectionIds && !allowedConnectionIds.has("noauth")) return keyAccessDeniedResponse(keyAccess, providerInput);
     log.info("AUTH", `\x1b[32m${providerId} no-auth mode\x1b[0m`);
+    const debitDenied = await reserve();
+    if (debitDenied) return debitDenied;
     const result = await handleFetchCore({
       url: targetUrl,
       format,
@@ -179,6 +193,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
       log
     });
     if (result.success) {
+      await record(result);
       return new Response(JSON.stringify(result.data), {
         headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
       });
@@ -216,6 +231,8 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
 
+    const debitDenied = await reserve(credentials.connectionId);
+    if (debitDenied) return debitDenied;
     const refreshedCredentials = await checkAndRefreshToken(providerId, credentials);
 
     const result = await handleFetchCore({
@@ -237,6 +254,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     });
 
     if (result.success) {
+      await record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, fetchLockKey);
       return new Response(JSON.stringify(result.data), {
         headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }

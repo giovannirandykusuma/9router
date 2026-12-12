@@ -1,14 +1,12 @@
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { listTtsVoices } from "@/lib/ttsVoices.js";
 
-// Provider → internal voices API. Edge/local-device share the generic endpoint.
-const PROVIDER_API = {
-  elevenlabs: (origin) => `${origin}/api/media-providers/tts/elevenlabs/voices`,
-  deepgram: (origin) => `${origin}/api/media-providers/tts/deepgram/voices`,
-  inworld: (origin) => `${origin}/api/media-providers/tts/inworld/voices`,
-  "edge-tts": (origin) => `${origin}/api/media-providers/tts/voices?provider=edge-tts`,
-  "local-device": (origin) => `${origin}/api/media-providers/tts/voices?provider=local-device`,
-};
+import { listConnectionVoices } from "@/lib/connectionVoices.js";
+import { getProviderConnections } from "@/lib/localDb";
+import { getKeyAccessContext, getAllowedConnectionIdsForProvider, getDiscoveryProviders, keyAccessDeniedResponse } from "@/sse/services/keyAccess.js";
+
+const LOCAL = new Set(["edge-tts", "local-device"]);
+const SUPPORTED = new Set(["elevenlabs", "deepgram", "inworld", ...LOCAL]);
 
 export async function OPTIONS() {
   return new Response(null, {
@@ -20,33 +18,34 @@ export async function OPTIONS() {
 // Returns OpenAI-style list with each voice's full model id ready for /v1/audio/speech
 export async function GET(request) {
   try {
-    const { searchParams, origin } = new URL(request.url);
+    const { searchParams } = new URL(request.url);
     const provider = searchParams.get("provider");
     const lang = searchParams.get("lang");
 
-    if (!provider || !PROVIDER_API[provider]) {
+    if (!SUPPORTED.has(provider)) {
       return Response.json(
-        { error: { message: `provider must be one of: ${Object.keys(PROVIDER_API).join(", ")}`, type: "invalid_request_error" } },
+        { error: { message: `provider must be one of: ${[...SUPPORTED].join(", ")}`, type: "invalid_request_error" } },
         { status: 400, headers: { "Access-Control-Allow-Origin": "*" } },
       );
     }
 
+    const access = await getKeyAccessContext(request);
+    if (access?.denied) return access.denied;
+    const discoveryProviders = await getDiscoveryProviders(access);
+    const allowed = await getAllowedConnectionIdsForProvider(access, provider);
+    if ((discoveryProviders && !discoveryProviders.has(provider)) || allowed?.size === 0) {
+      return keyAccessDeniedResponse(access, provider);
+    }
     let data;
-    if (provider === "edge-tts" || provider === "local-device") {
-      // The public route has API-key auth; a server self-fetch cannot use that
-      // key to enter the dashboard-protected API. Reuse its service directly.
+    if (LOCAL.has(provider)) {
+      if (allowed) return keyAccessDeniedResponse(access, provider);
       data = await listTtsVoices(provider, lang);
     } else {
-      const baseUrl = PROVIDER_API[provider](origin);
-      const url = lang ? `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}lang=${encodeURIComponent(lang)}` : baseUrl;
-      const res = await fetch(url, { cache: "no-store" });
-      data = await res.json();
-      if (!res.ok || data.error) {
-        return Response.json(
-          { error: { message: data.error || `Upstream ${res.status}`, type: "server_error" } },
-          { status: res.status, headers: { "Access-Control-Allow-Origin": "*" } },
-        );
-      }
+      const connections = await getProviderConnections({ provider, isActive: true });
+      const connection = connections.find((c) => c.apiKey && (!allowed || allowed.has(c.id)));
+      if (!connection && allowed) return keyAccessDeniedResponse(access, provider);
+      if (!connection) return Response.json({ error: { message: "No active voice catalog connection" } }, { status: 400 });
+      data = await listConnectionVoices(provider, lang, connection);
     }
 
     // Internal API shape: { voices } when lang filter, else { byLang, languages }

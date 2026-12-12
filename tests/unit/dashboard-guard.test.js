@@ -147,6 +147,13 @@ describe("dashboard guard public LLM API access", () => {
     expect(response.body.error).toBe("API key required for remote API access");
   });
 
+  it.each(["/systemone", "/v1/systemone", "/api/v1/systemone"])("guards remote %s and keeps anonymous loopback", async (alias) => {
+    const remote = await proxy(request(alias, { host: "router.example.com" }));
+    expect(remote.status).toBe(401);
+    expect(remote.body.error).toBe("API key required for remote API access");
+    expect(await proxy(localRequest(alias))).toBe(mocks.nextResponse);
+  });
+
   it("rejects remote /responses rewrite without API key", async () => {
     const response = await proxy(request("/responses", { host: "router.example.com" }));
 
