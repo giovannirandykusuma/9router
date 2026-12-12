@@ -1,6 +1,142 @@
 # Personal OAuth reliability fork
 
-This branch started from upstream **v0.5.86** (`39e36d3d`) and now integrates stable upstream **v0.5.119** (`1855aa44`) over deployed fork `a74154a`, retaining reports, key/account isolation, MCP, and other custom patches. Upstream's v0.5.119 tag left its dashboard package at 0.5.116. This fork corrects the app package to 0.5.119, the fully integrated release, without changing the independently versioned CLI package. `/api/version` compares that app release against npm and separately returns `buildVersion` when the container supplies a matching `<app>-fork-<full Git SHA>` via `APP_VERSION`; absent, malformed, or mismatched build metadata is reported as null. The dashboard uses the same app package version. Use the Git revision and image digest to identify the exact fork build. It is an independently maintained selection of upstream pull-request changes, not an upstream release or an endorsement of unmerged PRs.
+This branch started from upstream **v0.5.86** (`39e36d3d`) and previously integrated stable upstream **v0.5.119** (`1855aa44`) over deployed fork `a74154a`, retaining reports, key/account isolation, MCP, and other custom patches. Upstream's v0.5.119 tag left its dashboard package at 0.5.116. That integration corrected the app package to 0.5.119, the fully integrated release, without changing the independently versioned CLI package. `/api/version` compares that app release against npm and separately returns `buildVersion` when the container supplies a matching `<app>-fork-<full Git SHA>` via `APP_VERSION`; absent, malformed, or mismatched build metadata is reported as null. The dashboard uses the same app package version. Use the Git revision and image digest to identify the exact fork build. It is an independently maintained selection of upstream pull-request changes, not an upstream release or an endorsement of unmerged PRs.
+
+## v0.6.1 integration (2026-12-12, not deployed)
+
+Merged upstream `v0.6.1` (`2fb8f56fc8c3ea1a6c583e13a6dd46f8788563ce`) into fork base
+`a8718d67dec7421c34885763497593f6bc1372a0`. `9router-app`, the dashboard and `/api/version`
+report **0.6.1**; the CLI follows its separate upstream version. The fork's optional
+`buildVersion` and manual-dispatch-only `.github/workflows/fork-image.yml` remain intact.
+The older patch catalog below is historical where this section supersedes it.
+
+### Kept, adopted, and removed
+
+| Decision | Files and reason |
+| --- | --- |
+| Keep MCP Gateway and OAuth discovery (#3803/#3804) | `src/lib/db/schema.js`, migrations `002`/`003`, `/api/mcp-gateway`, MCP key/grant storage and MCP usage detail stay on the fork. Path-based resource/issuer discovery still supports providers such as Mobbin. |
+| Keep fail-closed provider and individual-account key access (#4826) | The original `accessAllow` array and object forms remain valid. `src/shared/utils/keyAccess.js`, `src/sse/services/keyAccess.js` and `auth.js` preserve the intersection with model/combo grants. No rewriting or broadening existing rows. Codex and Claude 429-lock probes receive the same allowed IDs and auth type on both foreground and background paths and pass strict-proxy settings through refresh and usage reads. |
+| Keep RPM, adopt upstream usage limits and expiry | `src/lib/apiKeyLimits.js` only enforces per-process `rpmLimit` (429 + `Retry-After`). The Endpoint editor saves RPM alongside upstream USD/token limits, reset period, expiry and note. `apiKeysRepo.js` and migration `005-key-limits.js` bump the fork to schema **5** and add `note`, `limitType`, `limitValue`, `limitReset`, `expiresAt`. Leave all retired daily/monthly token, monthly request and monthly budget columns on disk; the code no longer reads/enforces them. |
+| Keep Usage Reports, MCP usage, 30-day estimates and live concurrency | `src/shared/components/UsageReports.js`, the guarded report/XLSX APIs, `UsageStats.js`, and the Storm graph keep their fork behavior under the new dashboard styles. For inference keys, adopt upstream `KeyLimitStatus` and remove duplicate legacy limit meters; preserve the separate indexed 30-day summaries and MCP-specific breakdown (#4755 adapted). |
+| Keep Codex resilience; adopt upstream bootstrap | `open-sse/executors/codex.js` uses upstream handshake buffering (including `response.metadata`), failover and single-eligible-account retries. Upstream now recognizes the status-less typed `rate_limit_error`; its fixture remains covered. Retain same-account encrypted-history recovery (#2667) and a non-fallback JSON 413 for startup context overflow (#3386). Hold normal errors/output as upstream specifies; keep the exact legacy plain-text capacity markers. |
+| Keep other operational fork features | Cache affinity (#4078); exact model-context overrides (#3595); `/v1/images/edits`; `TRUSTED_PROXY_IPS`; stream first-byte watchdog (#3556); Pi provider/model/alias/nested-combo limits and metadata (#4278); RTK diagnostic preservation from the 0.5.131 integration; Gemini property-name-safe tool schema traversal. |
+| Drop superseded copies only | #2622: use upstream's reasoning-only deltas and reasoning-item close; no literal think tags are injected. #3984: upstream covers the overlapping native usage and capture paths; keep the fork's client re-emit and canonical logging where the pristine regression cases still fail. #4069: take upstream schema sanitization; keep the fork's optional-parameter translation and nested-vs-native strict defaults (not equivalent on pristine upstream). #4278: upstream owns display-name preservation; keep configured/malformed-file safeguards and capability-derived limits. Claude Haiku now uses upstream's canonical long-context pricing tier, with fork cache-inclusive threshold normalization and editable scalar pricing. |
+| Remove unused fork features | Delete the `capsProfile` editor, API, loaders and custom thinking wires; retain upstream `customModels.caps`. Drop the `ocg/gemini-4-argon-contributor` transport and model. Leave upstream Argon models in place, plus the fork's existing Argon-specific output cap and pricing for the remaining model. |
+| Add Claude OAuth #5999 fix | `open-sse/providers/shared.js` restores `sdk-cli`. The existing finalizer strips client billing lines, rebuilds the final line and signs it again with `cch`. Tests assert both absent and supplied client billing lines on a synthetic 30-tool payload. Upstream TLS transport, signed thinking, betas, and identity flow are not changed by this fix. |
+
+### Conflict resolutions (18)
+
+| Paths | Resolution |
+| --- | --- |
+| `open-sse/executors/codex.js` | Upstream startup classifier/handshake replay and schema sanitizer; fork 413, encrypted recovery, exact legacy capacity markers and strict defaults. |
+| `open-sse/providers/capabilities.js` | Merge upstream provider entries and declared model caps with fork context overrides and provider-specific corrections; remove the separate profile layer. |
+| `open-sse/providers/pricing.js` | Use upstream long-context tier and provider additions; retain fork Argon rates and scalar editor serialization. |
+| `package.json` | Upstream version/dependency updates plus fork `exceljs`/`luxon` and scoped ExcelJS `uuid` override. |
+| `dashboard/endpoint/EndpointPageClient.js`, `endpoint/components/KeyAccessControls.js` | Use upstream key card/editor styling and limit controls; retain independent provider/account selectors, RPM and 30-day summaries. |
+| `dashboard/usage/components/ProviderTopology.js`, `src/shared/components/UsageStats.js` | New usage layout/surfaces, fork live counts and bounded Storm strands, key grouping and MCP attribution. |
+| `src/app/api/keys/route.js`, `src/app/api/keys/[id]/route.js` | Upstream key validation/note/expiry/usage-meter API plus RPM and full fork access policy. |
+| `src/lib/db/index.js`, `repos/apiKeysRepo.js`, `schema.js` | Export/import the new limit fields and RPM with validated scope, preserve durable attribution and MCP tables, union schema at v5. |
+| `src/sse/services/auth.js`, `keyAccess.js` | Reconcile upstream foreground/background probes and limit denials with fork account isolation and strict proxies. |
+| `tests/unit/codex-stream-bootstrap.test.js`, `codex-tool-normalization.test.js`, `key-access-migration.test.js` | Upstream bootstrap cases plus fork 413; upstream sanitizer cases with the fork Astra registry's Responses Lite expectation; fork scope/backup cases plus v4→v5 fixture. |
+
+### Verification and operational impact
+
+- App and test dependency installs succeeded with the documented `--ignore-scripts` commands.
+  Fork gate: **676 passed, 2 skipped** (58 suites); the v4 fixture checks all four inference rows
+  plus MCP instance, key and grant rows. The RPM test admits 60 requests and rejects the 61st.
+  Both Claude entrypoint cases fail before the fix and pass after it.
+- Full suite on Node 26.10.0 / Vitest 4.1.11: fork **5,581 passed, 49 failed, 14 expected failures,
+  104 skipped, 1 todo**; pristine **5,156 passed, 51 failed, 14 expected failures, 104 skipped, 1 todo**.
+  All 49 fork failures match pristine file and test names; both also reproduce the same three
+  suite errors listed below. The two pristine Claude forwarding failures pass in this fork.
+- Production build passed. In an isolated browser against the built loopback app, a synthetic key's
+  RPM edit preserved its weekly token cap and all scope fields; Reports rendered and downloaded
+  a valid XLSX; the live panel displayed nine synthetic requests bounded into eight Storm strands.
+- ESLint passed with zero warnings on the 45 changed files in the DB, key route, auth/probe,
+  Codex/Claude integration and unit-test scope. The broad changed-JavaScript run is **not clean**:
+  139 errors / 54 warnings (vs. 142 / 55 on corresponding pristine files), with no new diagnostic
+  types by path/rule/message. It includes inherited React and Next.js lint failures.
+- Existing scoped keys keep their policies and RPM. Admins see a new limit/expiry editor instead of
+  the legacy budget controls. No legacy quota values become upstream quotas automatically. New
+  usage limits apply as usage is recorded, so concurrent in-flight requests can overshoot; RPM is
+  measured per process. Startup retry behavior now follows upstream's single-account policy.
+  No real credentials, VPS access, image publishing or deployment were used.
+
+<details>
+<summary>Pristine v0.6.1 failure list (51 assertions and 3 suite errors)</summary>
+
+- `translator/golden-url-header.test.js` (7)
+  - GOLDEN buildHeaders (default executor providers) cline → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) clinepass → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) codebuddy-cn → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) codebuddy-intl → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) kimi → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) minimax-code → headers (apiKey / oauth)
+  - GOLDEN buildHeaders (default executor providers) minimax-code-global → headers (apiKey / oauth)
+- `unit/claude-header-forwarding.test.js` (2)
+  - proxyAwareFetch — api.anthropic.com routing routes api.anthropic.com to gotScraping (non-streaming) and returns ok response
+  - proxyAwareFetch — api.anthropic.com routing falls back gracefully when got-scraping throws on non-streaming path
+- `unit/codex-refresh-token.test.js` (4)
+  - Codex Refresh Token refreshCodexToken should return new refresh_token when server provides one (token rotation)
+  - Codex Refresh Token refreshCodexToken should keep old refresh_token when server does not return new one
+  - Codex Refresh Token CodexExecutor credential lifecycle should refresh Codex credentials and preserve omitted id_token
+  - Codex Refresh Token CodexExecutor credential lifecycle should de-duplicate concurrent refreshes for the same Codex connection
+- `unit/codex-settings-refresh.test.js` (1)
+  - Codex settings refresh keeps an unmatched active URL in the custom endpoint slot
+- `unit/combo-autoswitch.test.js` (2)
+  - detectRequiredCapabilities web_search tool -> search
+  - reorderByCapabilities keeps order when no model matches
+- `unit/combo-credit-fallback.test.js` (1)
+  - combo credit fallback routes a 400 response correctly: Bad request
+- `unit/headroom-responses-format.test.js` (1)
+  - compressWithHeadroom openai-responses format (#1998) skips Responses tool/reasoning history instead of collapsing it into a message (#2132)
+- `unit/kiro-external-idp.test.js` (1)
+  - Kiro external_idp (CLIProxyAPI) import and refresh refreshes Microsoft external_idp tokens with form-encoded OAuth body
+- `unit/mimo-free.live.test.js` (2)
+  - MiMo Free bootstrap (live) bootstrap returns 200 with JWT
+  - MiMo Free anti-abuse gate (live) chat WITH Chrome User-Agent → 200
+- `unit/oauth-cursor-auto-import.test.js` (8)
+  - GET /api/oauth/cursor/auto-import returns not-found when no macOS cursor db paths are accessible
+  - GET /api/oauth/cursor/auto-import returns descriptive error if macOS db file exists but cannot be opened
+  - GET /api/oauth/cursor/auto-import extracts tokens using exact keys
+  - GET /api/oauth/cursor/auto-import unwraps JSON-encoded string values
+  - GET /api/oauth/cursor/auto-import falls back to fuzzy key matching on macOS when exact keys are missing
+  - GET /api/oauth/cursor/auto-import returns login-prompt error when tokens are missing even after fallback
+  - GET /api/oauth/cursor/auto-import linux uses single hardcoded path and original error message
+  - GET /api/oauth/cursor/auto-import unsupported platform returns 400
+- `unit/openai-to-claude.test.js` (1)
+  - openaiToClaudeResponse omits empty Read pages tool argument before emitting Claude input deltas
+- `unit/qoder-proxy-replay.test.js` (6)
+  - Qoder signed inference transport does not replay a signed POST after proxy response loss (null)
+  - Qoder signed inference transport does not replay a signed POST after proxy response loss ({"strictProxy":false})
+  - Qoder signed inference transport generates a fresh COSY identity when the caller retries after transport failure
+  - Qoder signed inference transport still supports successful inference with proxy=true
+  - Qoder signed inference transport still supports successful inference with proxy=false
+  - Qoder signed inference transport preserves caller cancellation without replaying the request
+- `unit/request-details-tab.test.js` (1)
+  - backupDbLite — excludes requestDetails, keeps critical data backup file omits requestDetails rows but keeps other tables
+- `unit/security-audit.test.js` (1)
+  - AUDIT-002: API key masking byApiKey object keys should use masked key, not raw key
+- `unit/token-refresh-generic.test.js` (7)
+  - refreshAccessToken — config-driven profiles iflow: Basic Auth header from clientId:clientSecret, form body keeps client_secret
+  - refreshAccessToken — config-driven profiles github: omits client_secret when config has none
+  - refreshAccessToken — config-driven profiles kimi: merges X-Msh-* headers from credentials.providerSpecificData.deviceId
+  - refreshAccessToken — config-driven profiles claude: JSON body, client_id only (no client_secret)
+  - refreshAccessToken — config-driven profiles returns null on non-ok response
+  - refreshAccessToken — config-driven profiles dedupes concurrent calls with same refresh token (same dedupKey)
+  - Cline refresh uses the extension JSON refresh contract
+- `unit/translator-request-normalization.test.js` (4)
+  - request normalization claudeToOpenAIRequest flattens text-only content arrays into string
+  - request normalization filterToOpenAIFormat flattens text-only arrays to string
+  - request normalization translateRequest keeps /v1/messages Claude->OpenAI text payloads string-safe
+  - request normalization parseSSELine supports provider raw NDJSON stream lines
+- `unit/xai-oauth-service.test.js` (2)
+  - xai/oauth service generates dashboard auth data with CLIProxyAPI PKCE size and discovered endpoints
+  - xai/oauth service exchanges dashboard codes against the discovered xAI token endpoint
+
+Suite errors: `unit/db-benchmark.test.js`, `unit/embeddings.cloud.test.js`, `unit/nvidia-params.test.js`.
+
+</details>
 
 ## Included changes
 
