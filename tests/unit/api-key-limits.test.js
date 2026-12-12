@@ -44,16 +44,16 @@ describe("API key limits", () => {
     for (let i = 0; i < 20; i++) expect(await limits.checkApiKeyLimits(key.key)).toBeNull();
   });
 
-  it("enforces requests per minute with a 429 + Retry-After", async () => {
-    const key = await db.createApiKey("rpm", "machine-1", { rpmLimit: 3 });
-    for (let i = 0; i < 3; i++) expect(await limits.enforceApiKeyLimits(key.key)).toBeNull();
+  it("allows 60 requests and returns 429 + Retry-After for request 61", async () => {
+    const key = await db.createApiKey("rpm", "machine-1", { rpmLimit: 60 });
+    for (let i = 0; i < 60; i++) expect(await limits.enforceApiKeyLimits(key.key)).toBeNull();
 
     const res = await limits.enforceApiKeyLimits(key.key);
     expect(res.status).toBe(429);
     const retryAfter = Number(res.headers.get("Retry-After"));
     expect(retryAfter).toBeGreaterThanOrEqual(1);
     expect(retryAfter).toBeLessThanOrEqual(60);
-    expect((await res.json()).error.message).toMatch(/3 requests\/minute/);
+    expect((await res.json()).error.message).toMatch(/60 requests\/minute/);
   });
 
   it("picks up limit changes after cache invalidation", async () => {
@@ -67,7 +67,7 @@ describe("API key limits", () => {
   });
 
   it("retains RPM beside upstream limit fields through backup/restore", async () => {
-    const limit = { type: "tokens", value: 100, reset: "week" };
+    const limit = { type: "tokens", value: 100, reset: "weekly" };
     const expiresAt = "2099-01-01T00:00:00.000Z";
     const key = await db.createApiKey("combined", "machine-1", { rpmLimit: 60, limit, expiresAt });
     await db.updateApiKey(key.id, { note: "fixture" });

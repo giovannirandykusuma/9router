@@ -26,7 +26,7 @@ afterAll(() => {
 const model = "claude-haiku-5-5";
 describe("Haiku model pricing persistence and budget enforcement", () => {
   it("persists the higher-tier cost and enforces it against the API key budget", async () => {
-    const key = await db.createApiKey("haiku-tier", "test-machine", { limit: { type: "usd", reset: "month", value: 0.04 } });
+    const key = await db.createApiKey("haiku-tier", "test-machine", { limit: { type: "usd", reset: "monthly", value: 0.04 } });
     expect(await limits.checkKeyLimits(key)).toBeNull();
     const entry = { provider: "claude", model, apiKey: key.key, tokens: { prompt_tokens: 100001, cached_tokens: 0, completion_tokens: 1000 }, status: "ok" };
     await db.saveRequestUsage(entry);
