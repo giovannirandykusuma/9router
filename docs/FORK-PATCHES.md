@@ -39,6 +39,15 @@ The older patch catalog below is historical where this section supersedes it.
 | `src/sse/services/auth.js`, `keyAccess.js` | Reconcile upstream foreground/background probes and limit denials with fork account isolation and strict proxies. |
 | `tests/unit/codex-stream-bootstrap.test.js`, `codex-tool-normalization.test.js`, `key-access-migration.test.js` | Upstream bootstrap cases plus fork 413; upstream sanitizer cases with the fork Astra registry's Responses Lite expectation; fork scope/backup cases plus v4→v5 fixture. |
 
+### Review follow-up
+
+| Finding | Origin and correction |
+| --- | --- |
+| Live catalog used an excluded connection | **Pre-existing at `a8718d67`.** Existing `/v1/models` and detail routes filtered only after live discovery. v0.6.1 added MiniMax to the affected resolvers. Both routes now check key denial first and filter provider/account connections before using tokens or running a resolver. |
+| Retired limit fields lost on JSON backup/restore | **Introduced by the v0.6.1 fork integration.** The base serialized and restored those fields. The new backup-only serializer/importer round-trips all eight without exposing them to runtime enforcement. |
+| Auth, RPM and attribution disagreed on the caller's key | **Pre-existing at `a8718d67`.** The guard and scope check supported Bearer, `x-api-key`, `x-goog-api-key` and `?key=`, while the normal inference handler and native Gemini used smaller, different sets. All paths now resolve the same key and reject disagreeing credentials before inference. A supplied key must be valid even on loopback; anonymous loopback behavior is unchanged when the client omits a key. |
+| Native Gemini TTS didn't contribute to the usage meter | **Pre-existing usage omission at `a8718d67`; the upstream spend meter made it a v0.6.1 quota gap.** Successful native JSON/SSE calls now record provider-reported usage under the resolved key, once per completed response. Streaming forwards the original bytes with bounded side parsing. If usage is missing or too large to inspect, no token counts are invented; USD accounting needs configured model pricing. |
+
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.
