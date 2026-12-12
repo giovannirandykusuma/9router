@@ -121,6 +121,22 @@ those values blank rather than counting them as free. Historical zeroes are left
 Verified at `32eb6f4d`: fork gate **756 passed, 2 skipped**; **343 targeted tests** passed
 across 16 suites; ESLint and the isolated production build passed. No deployment or publication.
 
+### Round 4: custom-node prices and capped Gemini response release (`5ca8b733`)
+
+USD-capped calls to compatible and other user-defined provider nodes require an explicitly
+configured exact provider/model quote. Global model names, wildcard rates, and free-namespace
+rules cannot supply that quote. The committed usage record uses the same dispatch-time snapshot;
+explicit zero rates are valid. Token-capped and uncapped pricing and reporting are unchanged.
+
+Native Gemini TTS with a token cap buffers JSON or SSE before releasing any audio, then commits
+reported usage or the conservative input estimate. A write failure returns 503 without the audio;
+interrupted or oversized bodies also return errors without partial audio. Buffering is limited to
+32 MiB, 8,192 chunks, and the configured Gemini fetch timeout applied to body reading. Uncapped
+Gemini still streams immediately. Native Gemini USD caps remain unsupported.
+
+Verified at `e2f14bb4`: fork gate **763 passed, 2 skipped**; **350 targeted tests** passed
+across 16 suites; ESLint and the isolated production build passed. No deployment or publication.
+
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.

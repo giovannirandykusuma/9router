@@ -42,3 +42,7 @@ Committed `01482297` on `personal/upstream-0.6.1`. Native Gemini denies USD caps
 ## [2026-12-12] direct | Preserve soft chat caps and reject unknown USD prices
 
 Committed `32eb6f4d` on `personal/upstream-0.6.1`. Uncapped paid accounting no longer delays responses. USD-capped model calls require a price before dispatch and reuse its snapshot. Reports preserve unknown cost as NULL. Fork gate: 756 passed, 2 skipped; targeted: 343 passed; lint and production build passed. Final review stays with the main session; no deployment.
+
+## [2026-12-12] direct | Require exact node quotes and commit Gemini usage before audio
+
+Committed `e2f14bb4` on `personal/upstream-0.6.1`. USD-capped custom nodes require an exact configured quote; token-capped Gemini buffers audio until the debit commits. Fork gate: 763 passed, 2 skipped; targeted: 350 passed; lint and production build passed. Earlier test runs initialized the default local SQLite file before fixture setup; the fixture now sets its isolated data directory before loading gateway modules. No deployment or independent reviewer started here.
