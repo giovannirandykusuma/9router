@@ -17,14 +17,18 @@ export function accountGeminiNativeUsage(response, entry) {
     if (!failed) await saveRequestUsage({ ...entry, tokens: usage });
   }
 
-  const sse = response.headers.get("content-type")?.includes("text/event-stream");
+  const sse = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream");
   const decoder = new TextDecoder();
   let pending = "";
   let oversized = false;
   function feedSse(text) {
+    // Only rescan the final three characters of the previous chunk: they may
+    // be the beginning of a CRLF-delimited frame boundary.
+    const delimiter = /(?:\r?\n){2}/g;
+    delimiter.lastIndex = Math.max(0, pending.length - 3);
     pending += text;
     let start = 0;
-    for (const boundary of pending.matchAll(/(?:\r?\n){2}/g)) {
+    for (const boundary of pending.matchAll(delimiter)) {
       if (!oversized && boundary.index - start <= MAX_FRAME_CHARS) readFrame(pending.slice(start, boundary.index));
       start = boundary.index + boundary[0].length;
       oversized = false;
