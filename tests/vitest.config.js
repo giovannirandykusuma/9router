@@ -7,6 +7,8 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   test: {
     environment: "node",
+    globalSetup: ["./vitest.global-setup.js"],
+    setupFiles: ["./vitest.setup.js"],
     globals: true,
     include: ["**/*.test.js"],
     // Don't scan into git worktrees nested under .claude/ — they carry their

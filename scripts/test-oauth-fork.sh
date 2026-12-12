@@ -1,5 +1,20 @@
 #!/bin/sh
 set -eu
+
+# Isolate the entire gate, including preflight scripts, from the user's state.
+scratch_root="${TMPDIR:-/tmp}"
+if [ -n "${PASEO_AGENT_ID:-}" ]; then
+  scratch_root="/tmp/floorit-scratch/$PASEO_AGENT_ID"
+fi
+mkdir -p "$scratch_root"
+sandbox="$(mktemp -d "$scratch_root/9router-fork-gate.XXXXXX")"
+trap 'rm -rf "$sandbox"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export DATA_DIR="$sandbox/data" HOME="$sandbox/home" TMPDIR="$sandbox/tmp"
+export USERPROFILE="$HOME" APPDATA="$HOME" TEMP="$TMPDIR" TMP="$TMPDIR"
+mkdir -p "$DATA_DIR" "$HOME" "$TMPDIR"
+
 cd "$(dirname "$0")/../tests"
 # Upstream v0.5.91 also fails the GLM and gotScraping cases in this environment.
 # The static-default assertion intentionally expects the committed Claude fingerprint,
@@ -8,6 +23,7 @@ cd "$(dirname "$0")/../tests"
 node ../scripts/check-fetch-web-api.mjs ..
 npx --no-install vitest run \
   unit/app-version.test.js \
+  unit/test-data-isolation.test.js \
   unit/openai-responses-optional-params.test.js \
   translator/thinking-unified.test.js \
   unit/cache-affinity-strategy.test.js \
