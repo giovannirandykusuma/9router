@@ -174,14 +174,17 @@ it.each([false, true])("debits estimated input when no metadata arrives (interru
   } else {
     mocks.fetch.mockResolvedValueOnce(Response.json({ candidates: data.candidates }));
   }
-  const response = await send(key, "Bearer", interrupted);
-  expect(response.status).toBe(200);
+  const pending = send(key, "Bearer", interrupted);
   if (interrupted) {
-    const reader = response.body.getReader();
-    await reader.read();
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
     controller.error(new Error("stopped before metadata"));
-    await expect(reader.read()).rejects.toThrow("stopped before metadata");
+  }
+  const response = await pending;
+  if (interrupted) {
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: { message: "Gemini speech response did not complete" } });
   } else {
+    expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ candidates: data.candidates });
   }
   const row = adapter.get("SELECT promptTokens, completionTokens, status, meta FROM usageHistory WHERE apiKey = ?", [key]);
@@ -214,7 +217,8 @@ it("blocks a capped key after a failed native debit and replays it before checki
   });
   try {
     const response = await send(key, "Bearer");
-    await expect(response.text()).rejects.toThrow("Gemini usage debit could not be saved");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "usage_metering_unavailable" } });
     expect((await send(key, "Bearer")).status).toBe(503);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(await db.getApiKeyPeriodUsage(key, "daily")).toEqual({ cost: 0, tokens: 0 });
@@ -225,4 +229,65 @@ it("blocks a capped key after a failed native debit and replays it before checki
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
   expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(5);
   expect(adapter.get("SELECT COUNT(*) AS count FROM usageHistory WHERE apiKey = ?", [key]).count).toBe(1);
+});
+
+
+it.each([false, true])("withholds the complete %s response until its capped debit commits", async (stream) => {
+  const { key } = await db.createApiKey(`Withhold ${stream}`, "fixture", { limit: { type: "tokens", value: 5, reset: "daily" } });
+  const wire = stream ? `data: ${JSON.stringify(data)}\n\n` : JSON.stringify(data);
+  mocks.fetch.mockResolvedValueOnce(new Response(wire, { headers: { "Content-Type": stream ? "text/event-stream" : "application/json" } }));
+  const usageDb = await import("@/lib/usageDb.js");
+  const save = usageDb.saveRequestUsage;
+  let release;
+  const latch = new Promise((resolve) => { release = resolve; });
+  const write = vi.spyOn(usageDb, "saveRequestUsage").mockImplementation(async (...args) => {
+    await latch;
+    return save(...args);
+  });
+  try {
+    let returned = false;
+    const pending = send(key, "Bearer", stream).then((res) => { returned = true; return res; });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(returned).toBe(false);
+    expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(0);
+    release();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(5);
+    expect(await response.text()).toBe(wire);
+  } finally {
+    release();
+    write.mockRestore();
+  }
+});
+
+it("still releases uncapped SSE audio before the upstream body completes", async () => {
+  const { key } = await db.createApiKey("Uncapped immediate audio", "fixture");
+  const first = `data: ${JSON.stringify({ candidates: data.candidates })}\n\n`;
+  let source;
+  const encoder = new TextEncoder();
+  mocks.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) {
+    source = controller;
+    controller.enqueue(encoder.encode(first));
+  } }), { headers: { "Content-Type": "text/event-stream" } }));
+  const response = await send(key, "Bearer", true);
+  const reader = response.body.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+  source.enqueue(encoder.encode(`data: ${JSON.stringify({ usageMetadata: usage })}\n\n`));
+  source.close();
+  await reader.read();
+  expect((await reader.read()).done).toBe(true);
+  expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBe(5);
+}, 1500);
+
+it("rejects a capped response beyond the buffer limit without releasing audio", async () => {
+  const { key } = await db.createApiKey("Oversize capped TTS", "fixture", { limit: { type: "tokens", value: 5, reset: "daily" } });
+  const chunk = new Uint8Array(1024 * 1024).fill(65);
+  const cancel = vi.fn();
+  mocks.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ pull(controller) { controller.enqueue(chunk); }, cancel })));
+  const response = await send(key, "Bearer");
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: { message: "Gemini speech response did not complete" } });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect((await db.getApiKeyPeriodUsage(key, "daily")).tokens).toBeGreaterThanOrEqual(5);
 });

@@ -1,3 +1,5 @@
+import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers.js";
+import { getProviderNodeById } from "./nodesRepo.js";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { makeKv } from "../helpers/kvStore.js";
@@ -59,10 +61,13 @@ export function hasKnownTokenPricing(pricing) {
     && (!Object.hasOwn(tier, "input") || validRate(tier.input)) && (!Object.hasOwn(tier, "output") || validRate(tier.output))));
 }
 
-export async function getPricingForModel(provider, model) {
+export async function getPricingForModel(provider, model, { exactForNodes = false } = {}) {
   if (!model) return null;
   const userPricing = await getUserPricing();
-  if (provider && userPricing[provider]?.[model]) return userPricing[provider][model];
+  const configured = provider && Object.hasOwn(userPricing, provider) ? userPricing[provider] : null;
+  if (configured && Object.hasOwn(configured, model) && configured[model]) return configured[model];
+  if (exactForNodes && provider && (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider)
+    || isCustomEmbeddingProvider(provider) || await getProviderNodeById(provider))) return null;
   const { getPricingForModel: resolveConst, PROVIDER_PRICING, isFreeModel } = await import("open-sse/providers/pricing.js");
   // A hand-written gateway price and a free namespace stay authoritative; next
   // comes the list price synced daily from models.dev, so a price change upstream

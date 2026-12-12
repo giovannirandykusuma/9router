@@ -11,7 +11,7 @@ import {
 } from "@/sse/services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { resolveClientApiKey, conflictingClientApiKeysResponse } from "@/shared/utils/clientApiKey.js";
-import { accountGeminiNativeUsage, saveGeminiNativeUsage } from "@/sse/services/geminiNativeUsage.js";
+import { accountGeminiNativeUsage, bufferGeminiNativeUsage, saveGeminiNativeUsage } from "@/sse/services/geminiNativeUsage.js";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
@@ -348,9 +348,19 @@ async function forwardGeminiNativeRequest(request, body, model, action, apiKey) 
 
     if (upstreamResponse.ok) {
       await clearAccountError(credentials.connectionId, credentials, modelId);
-      if (fallbackTokens && !upstreamResponse.body
-        && !await saveGeminiNativeUsage(usageEntry, null, fallbackTokens, false)) return usageWriteUnavailable();
-      const responseBody = apiKey ? accountGeminiNativeUsage(upstreamResponse, usageEntry, fallbackTokens) : upstreamResponse.body;
+      let responseBody;
+      if (tokenCapped) {
+        const buffered = await bufferGeminiNativeUsage(upstreamResponse, usageEntry, fallbackTokens, {
+          signal: request.signal, timeoutMs: GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS,
+        });
+        if (buffered.status === 503) return usageWriteUnavailable();
+        if (buffered.status) return Response.json({ error: { message: "Gemini speech response did not complete" } }, {
+          status: buffered.status, headers: { "Access-Control-Allow-Origin": "*" },
+        });
+        responseBody = buffered.body;
+      } else {
+        responseBody = apiKey ? accountGeminiNativeUsage(upstreamResponse, usageEntry) : upstreamResponse.body;
+      }
       return new Response(responseBody, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,

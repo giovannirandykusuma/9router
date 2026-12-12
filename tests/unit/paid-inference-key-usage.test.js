@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => Object.fromEntries([
-  "tts", "stt", "video", "search", "fetch", "credentials",
+  "chat", "tts", "stt", "video", "search", "fetch", "credentials",
 ].map((name) => [name, vi.fn()])));
 vi.mock("@/sse/services/auth.js", () => ({
   extractApiKey: (request) => request.headers.get("x-api-key"),
@@ -22,19 +22,15 @@ vi.mock("@/sse/services/model.js", () => ({
   getComboModels: async () => null,
 }));
 vi.mock("@/shared/utils/ssrfGuard.js", () => ({ assertPublicUrlResolved: async () => {} }));
+vi.mock("open-sse/handlers/chatCore.js", () => ({ handleChatCore: mocks.chat }));
 vi.mock("open-sse/handlers/ttsCore.js", () => ({ handleTtsCore: mocks.tts }));
 vi.mock("open-sse/handlers/sttCore.js", () => ({ handleSttCore: mocks.stt }));
 vi.mock("open-sse/handlers/videoCore.js", () => ({ handleVideoProxyCore: mocks.video, getVideoConfig: () => ({}), sanitizeSecrets: (s) => s }));
 vi.mock("open-sse/handlers/search/index.js", () => ({ handleSearchCore: mocks.search }));
 vi.mock("open-sse/handlers/fetch/index.js", () => ({ handleFetchCore: mocks.fetch }));
 
-import { handleTts } from "@/sse/handlers/tts.js";
-import { handleStt } from "@/sse/handlers/stt.js";
-import { handleVideoCreate } from "@/sse/handlers/videoGeneration.js";
-import { handleSearch } from "@/sse/handlers/search.js";
-import { handleFetch } from "@/sse/handlers/fetch.js";
-
 let dir, db, adapter;
+let handleChat, handleTts, handleStt, handleVideoCreate, handleSearch, handleFetch;
 const previousDir = process.env.DATA_DIR;
 beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-paid-usage-"));
@@ -42,6 +38,12 @@ beforeAll(async () => {
   delete globalThis._dbAdapter;
   db = await import("@/lib/db/index.js");
   adapter = await (await import("@/lib/db/driver.js")).getAdapter();
+  ({ handleChat } = await import("@/sse/handlers/chat.js"));
+  ({ handleTts } = await import("@/sse/handlers/tts.js"));
+  ({ handleStt } = await import("@/sse/handlers/stt.js"));
+  ({ handleVideoCreate } = await import("@/sse/handlers/videoGeneration.js"));
+  ({ handleSearch } = await import("@/sse/handlers/search.js"));
+  ({ handleFetch } = await import("@/sse/handlers/fetch.js"));
 });
 afterAll(() => {
   adapter?.close();
@@ -56,16 +58,16 @@ beforeEach(() => {
 });
 
 const routes = {
-  tts: ["audio/speech", handleTts, { model: "elevenlabs/voice", input: "fixture" }],
-  stt: ["audio/transcriptions", handleStt, () => {
+  tts: ["audio/speech", (request) => handleTts(request), { model: "elevenlabs/voice", input: "fixture" }],
+  stt: ["audio/transcriptions", (request) => handleStt(request), () => {
     const form = new FormData();
     form.set("model", "deepgram/nova-3");
     form.set("file", new File(["fixture"], "fixture.wav", { type: "audio/wav" }));
     return form;
   }],
   video: ["videos", (request) => handleVideoCreate(request, "generate"), { model: "xai/grok-imagine-video" }],
-  search: ["search", handleSearch, { provider: "tavily", query: "fixture" }],
-  fetch: ["web/fetch", handleFetch, { provider: "tavily", url: "https://example.com" }],
+  search: ["search", (request) => handleSearch(request), { provider: "tavily", query: "fixture" }],
+  fetch: ["web/fetch", (request) => handleFetch(request), { provider: "tavily", url: "https://example.com" }],
 };
 
 function send(route, key, overrides) {
@@ -198,3 +200,38 @@ it("keeps failed/missing prices unknown and uses a snapshot without reading pric
   expect(costs.get("explicit-free-fixture")).toBe(0);
   expect(costs.get(model)).toBeCloseTo(0.00005);
 });
+
+
+it.each(["openai-compatible-chat-fixture", "anthropic-compatible-fixture", "legacy-custom-fixture"])(
+  "requires exact configured USD pricing for custom node %s but preserves other routing", async (provider) => {
+    await db.createProviderNode({ id: provider, type: "openai-compatible", name: provider, prefix: provider,
+      baseUrl: "https://example.invalid", apiType: "chat" });
+    const model = "gpt-4o";
+    const { getPricingForModel } = await import("@/lib/db/repos/pricingRepo.js");
+    expect(Number.isFinite((await getPricingForModel(provider, model))?.input)).toBe(true);
+    expect(await getPricingForModel(provider, "cline-free/gpt-4o", { exactForNodes: true })).toBeNull();
+    await db.updatePricing({ [provider]: { "gpt-4*": { input: 2, output: 3 }, "other-model": { input: 0, output: 0 } } });
+    const usd = await db.createApiKey(`${provider} USD`, "fixture", { limit: { type: "usd", value: 1, reset: "daily" } });
+    const tokens = await db.createApiKey(`${provider} tokens`, "fixture", { limit: { type: "tokens", value: 20, reset: "daily" } });
+    const uncapped = await db.createApiKey(`${provider} uncapped`, "fixture");
+    const sendChat = (key) => handleChat(new Request("https://router.example/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify({ model: `${provider}/${model}`, messages: [{ role: "user", content: "fixture" }] }),
+    }));
+    mocks.chat.mockImplementation(async () => ({ success: true, response: Response.json({ ok: true }) }));
+    const denied = await sendChat(usd.key);
+    expect(denied.status).toBe(403);
+    expect((await denied.json()).error.code).toBe("model_pricing_unavailable");
+    expect(mocks.credentials).not.toHaveBeenCalled();
+    expect(mocks.chat).not.toHaveBeenCalled();
+    for (const key of [uncapped.key, tokens.key]) expect((await sendChat(key)).status).toBe(200);
+    expect(mocks.chat.mock.calls.every(([call]) => call.pricingSnapshot === undefined)).toBe(true);
+    await db.updatePricing({ [provider]: { [model]: { input: 0, output: 0 } } });
+    expect((await sendChat(usd.key)).status).toBe(200);
+    const [{ pricingSnapshot }] = mocks.chat.mock.lastCall;
+    expect(pricingSnapshot).toEqual({ input: 0, output: 0 });
+    const { saveRequestUsage } = await import("@/lib/usageDb.js");
+    await saveRequestUsage({ provider, model, apiKey: usd.key, tokens: { prompt_tokens: 4, completion_tokens: 3 }, pricingSnapshot });
+    expect(adapter.get("SELECT cost FROM usageHistory WHERE apiKey = ?", [usd.key]).cost).toBe(0);
+  },
+);

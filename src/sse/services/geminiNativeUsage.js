@@ -67,14 +67,8 @@ export function saveGeminiNativeUsage(entry, usage, fallbackTokens, interrupted)
   return fallbackTokens ? recordRequiredUsage(debit) : saveRequestUsage(debit);
 }
 
-export function accountGeminiNativeUsage(response, entry, fallbackTokens = 0) {
-  if (!response.body) return null;
+function observeGeminiUsage(response) {
   let usage = null;
-  let recording;
-  function record(interrupted) {
-    recording ??= Promise.resolve(saveGeminiNativeUsage(entry, usage, fallbackTokens, interrupted));
-    return recording;
-  }
   const scanner = usageScanner((usageMetadata) => {
     usage = mergeUsage(usage, extractUsage({ usageMetadata }));
   });
@@ -102,6 +96,25 @@ export function accountGeminiNativeUsage(response, entry, fallbackTokens = 0) {
       start = end + 1;
     }
   }
+  return {
+    push(value) {
+      for (let offset = 0; offset < value.length; offset += 16 * 1024) {
+        feed(decoder.decode(value.subarray(offset, offset + 16 * 1024), { stream: true }));
+      }
+    },
+    finish() { feed(decoder.decode()); },
+    get usage() { return usage; },
+  };
+}
+
+export function accountGeminiNativeUsage(response, entry) {
+  if (!response.body) return null;
+  const observer = observeGeminiUsage(response);
+  let recording;
+  function record(interrupted) {
+    recording ??= Promise.resolve(saveGeminiNativeUsage(entry, observer.usage, 0, interrupted));
+    return recording;
+  }
   const reader = response.body.getReader();
   let cancelled = false;
   return new ReadableStream({
@@ -110,13 +123,11 @@ export function accountGeminiNativeUsage(response, entry, fallbackTokens = 0) {
         const { value, done } = await reader.read();
         if (cancelled) return;
         if (done) {
-          feed(decoder.decode());
-          if (await record(false) === false && fallbackTokens) throw new Error("Gemini usage debit could not be saved");
+          observer.finish();
+          await record(false);
           if (!cancelled) controller.close();
         } else {
-          for (let offset = 0; offset < value.length; offset += 16 * 1024) {
-            feed(decoder.decode(value.subarray(offset, offset + 16 * 1024), { stream: true }));
-          }
+          observer.push(value);
           controller.enqueue(value);
         }
       } catch (error) {
@@ -129,4 +140,47 @@ export function accountGeminiNativeUsage(response, entry, fallbackTokens = 0) {
       await Promise.all([record(true), reader.cancel(reason)]);
     },
   }, { highWaterMark: 0 });
+}
+
+const MAX_CAPPED_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_CAPPED_RESPONSE_CHUNKS = 8192;
+
+// Paid TTS responses are withheld until the measured or fallback debit commits.
+export async function bufferGeminiNativeUsage(response, entry, fallbackTokens, { signal, timeoutMs }) {
+  const observer = observeGeminiUsage(response);
+  const reader = response.body?.getReader();
+  const chunks = [];
+  let bytes = 0;
+  let status = 0;
+  const stop = (code) => {
+    if (status) return;
+    status = code;
+    void reader?.cancel().catch(() => {});
+  };
+  const abort = () => stop(499);
+  const timeout = setTimeout(() => stop(504), timeoutMs);
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    while (reader && !status) {
+      const { value, done } = await reader.read();
+      if (done || status) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_CAPPED_RESPONSE_BYTES || chunks.length >= MAX_CAPPED_RESPONSE_CHUNKS) {
+        stop(502);
+        break;
+      }
+      observer.push(value);
+      chunks.push(value);
+    }
+    if (!status) observer.finish();
+  } catch {
+    stop(502);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+  }
+  if (!await saveGeminiNativeUsage(entry, observer.usage, fallbackTokens, Boolean(status))) return { status: 503 };
+  if (status) return { status };
+  return { body: reader ? new Blob(chunks) : null };
 }

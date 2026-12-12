@@ -5,7 +5,7 @@ export async function resolveUsdCapPricing(access, provider, model) {
   if (access?.limit?.type !== "usd") return {};
   let pricing;
   try {
-    pricing = await getPricingForModel(provider, model);
+    pricing = await getPricingForModel(provider, model, { exactForNodes: true });
   } catch (error) {
     console.error("Could not resolve pricing for a USD-capped request:", error);
     return { denied: usageWriteUnavailable() };
