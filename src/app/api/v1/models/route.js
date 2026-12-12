@@ -9,7 +9,7 @@ import {
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
-import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { getKeyAccessContext, filterModelsListForKey, getAllowedConnectionIdsForProvider } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -372,10 +372,26 @@ export async function buildModelsList(kindFilter, options = {}) {
   // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
   // cross-instance recursive loops.
   const skipDynamicFetch = options.skipDynamicFetch === true;
+  const { keyAccess } = options;
+  const hasAccountScope = !!keyAccess?.allowedConnections?.length;
+  if (keyAccess?.denied || (keyAccess?.restricted && !keyAccess.allow?.length
+      && !keyAccess.allowedProviders?.length && !hasAccountScope)) return [];
+  const scopeByProvider = new Map();
+  const connectionAllowed = async (provider, id) => {
+    if (!scopeByProvider.has(provider)) {
+      scopeByProvider.set(provider, await getAllowedConnectionIdsForProvider(keyAccess, provider));
+    }
+    const allowed = scopeByProvider.get(provider);
+    return !allowed || (id != null && allowed.has(id));
+  };
   let connections = [];
   try {
-    connections = await getProviderConnections();
-    connections = connections.filter(c => c.isActive !== false);
+    const active = await getProviderConnections();
+    for (const connection of active) {
+      if (connection.isActive !== false && await connectionAllowed(connection.provider, connection.id)) {
+        connections.push(connection);
+      }
+    }
   } catch (e) {
     console.log("Could not fetch providers, returning all models");
   }
@@ -418,7 +434,7 @@ export async function buildModelsList(kindFilter, options = {}) {
 
   // Include no-auth free providers (e.g. opencode) so their models are exposed in /v1/models
   for (const [id, provider] of Object.entries(FREE_PROVIDERS || {})) {
-    if (provider?.noAuth && !activeConnectionByProvider.has(id)) {
+    if (provider?.noAuth && !activeConnectionByProvider.has(id) && await connectionAllowed(id, null)) {
       activeConnectionByProvider.set(id, {
         id: "noauth",
         provider: id,
@@ -459,7 +475,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     models.push(entry);
   }
 
-  if (connections.length === 0) {
+  if (connections.length === 0 && !hasAccountScope) {
     // DB unavailable -> return static models, filtered by per-model kind
     for (const [alias, providerModels] of Object.entries(PROVIDER_MODELS)) {
       const providerId = ALIAS_TO_PROVIDER_ID[alias] || alias;
@@ -540,7 +556,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels) {
+      if (liveResolver && !skipDynamicFetch && !hasExplicitEnabledModels) {
         try {
           const live = await liveResolver(conn);
           if (live?.models?.length) {
@@ -753,10 +769,9 @@ export async function GET(request) {
   try {
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
-    const data = await filterModelsListForKey(
-      await getKeyAccessContext(request),
-      await buildModelsList([LLM_KIND], { skipDynamicFetch })
-    );
+    const keyAccess = await getKeyAccessContext(request);
+    if (keyAccess?.denied) return keyAccess.denied;
+    const data = await filterModelsListForKey(keyAccess, await buildModelsList([LLM_KIND], { skipDynamicFetch, keyAccess }));
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });
