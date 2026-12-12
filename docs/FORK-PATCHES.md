@@ -48,6 +48,11 @@ The older patch catalog below is historical where this section supersedes it.
 | Auth, RPM and attribution disagreed on the caller's key | **Pre-existing at `a8718d67`.** The guard and scope check supported Bearer, `x-api-key`, `x-goog-api-key` and `?key=`, while the normal inference handler and native Gemini used smaller, different sets. All paths now resolve the same key and reject disagreeing credentials before inference. A supplied key must be valid even on loopback; anonymous loopback behavior is unchanged when the client omits a key. |
 | Native Gemini TTS didn't contribute to the usage meter | **Pre-existing usage omission at `a8718d67`; the upstream spend meter made it a v0.6.1 quota gap.** Successful native JSON/SSE calls now record provider-reported usage under the resolved key, once per completed response. Streaming forwards the original bytes with bounded side parsing. If usage is missing or too large to inspect, no token counts are invented; USD accounting needs configured model pricing. |
 
+Post-review verification: the fork gate passed **709 tests** (2 skipped), the focused run passed
+**172 tests**, production build succeeded, and all 29 changed JavaScript files passed ESLint with
+zero warnings. The full run passed **5,605 tests** and reproduced only 49 documented pristine
+assertion failures and the same three suite errors.
+
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.
