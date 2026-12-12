@@ -53,6 +53,55 @@ Post-review verification: the fork gate passed **709 tests** (2 skipped), the fo
 zero warnings. The full run passed **5,605 tests** and reproduced only 49 documented pristine
 assertion failures and the same three suite errors.
 
+### Re-review follow-up (`14034a71`)
+
+- Audited the inference rewrites in `next.config.mjs`. The versioned, Codex and `/responses`
+  rewrites already enter the public inference-key guard. The exact `/systemone` alias now does too;
+  anonymous requests from a trusted loopback peer remain allowed when enabled.
+- The voice catalog no longer makes a request-origin-derived HTTP call to the dashboard. Both
+  surfaces use the same server-side voice service; `/v1/audio/voices` selects an active credential
+  within the caller's provider/account grants before contacting a provider.
+- Model-only and combo-only grants now narrow live catalog discovery before resolvers can use or
+  refresh credentials. Detail requests contact only the matching provider for an allowed model;
+  combo detail uses the local combo record and does not perform discovery.
+- Paid endpoints attribute available provider tokens or units to the calling key and selected
+  connection. Web search/fetch record their configured per-query USD estimates where available;
+  media records can carry provider credits, reported audio seconds or accepted video jobs, not an
+  invented monetary cost. Token/USD-limited keys receive a non-retryable 403 where the relevant
+  measure is not available; exhausted keys still receive 429. An allowed USD-capped dedicated
+  search cannot silently fall back to unmetered chat search. USD-capped flat-rate queries must
+  check the cap and commit their estimated per-attempt debit in one SQLite transaction before
+  dispatch; a storage failure returns 503 without contacting the provider. The deferred-write
+  `sql.js` fallback cannot acknowledge that debit and also returns 503. Failed upstream attempts
+  are not refunded because billing is unknown. The cap checks prior usage and is not an invoice limit.
+- Gemini native JSON/SSE forwards unchanged bytes and skips inline audio while scanning bounded
+  usage metadata. The meter writes observed usage once at completion, client cancellation, or a
+  read error, and preserves the provider-reported total without inventing an input/output split.
+  Native Gemini TTS denies USD-capped keys before dispatch: missing, partial, or late metadata cannot
+  guarantee a USD debit. For token-capped keys, missing counts instead debit a conservative input
+  estimate. If that required write fails, later capped calls are blocked until the same debit is
+  saved and the quota is rechecked. Pending retries are process-local, not durable across restart.
+  Uncapped calls retain best-effort accounting, with USD estimates when priced.
+
+The first independent re-review of this follow-up accepted the routing and scoping changes but
+rejected optional Gemini metadata as a hard-cap source and best-effort persistence as a debit.
+Those findings drove the USD denial, estimated token fallback, and required writes above.
+
+**Production security:** `ENABLE_REQUEST_LOGS` is currently unset in production and must stay off.
+Enabling it writes unredacted headers, including credentials, to request logs.
+
+**Dependency advisory:** `npm audit --omit=dev` flags `exceljs@4.4.0` → `unzipper@0.10.14`
+([GHSA-2756-j7rr-9464](https://github.com/advisories/GHSA-2756-j7rr-9464), high severity).
+Application reachability is export-only: `src/lib/usage-reports/export.js` uses
+`ExcelJS.stream.xlsx.WorkbookWriter` to write XLSX output from report rows. It does not read or
+extract user-provided workbooks or ZIP files, so the affected extraction path is not reachable
+through the current export. The dependency remains affected; reassess before adding any import.
+
+Verified at `01482297`: the fork gate passed **744 tests** (2 skipped), all **244 targeted
+tests** passed across 20 suites, and `npm run build` succeeded in an isolated scratch checkout.
+ESLint reported no errors and two inherited anonymous-default-export warnings. No deployment or
+image publication was performed.
+
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.
