@@ -102,6 +102,25 @@ tests** passed across 20 suites, and `npm run build` succeeded in an isolated sc
 ESLint reported no errors and two inherited anonymous-default-export warnings. No deployment or
 image publication was performed.
 
+### Round 3: soft chat caps and known USD prices (`7e8d0faa`)
+
+Chat and Responses token/USD limits are **soft caps**: accounting is best effort, with no
+reservation. Concurrent requests, failed writes, and mid-stream disconnects can overshoot the
+cap. For USD-capped model calls, the gateway now rejects missing pricing with 403 and lookup
+errors with 503 before dispatch. It carries the validated dispatch-time price into usage accounting
+instead of looking it up after the response, so a later pricing outage or edit cannot silently
+turn an admitted request into a zero-cost one. Explicit zero rates remain valid.
+
+Paid non-chat paths that admit capped requests require a committed debit; flat-rate search and
+fetch commit it before dispatch, and buffered token-priced USD requests await their usage write.
+Image generation rejects USD caps because its billing is not reliably metered. Uncapped search,
+fetch, TTS, STT and video write usage in the background and do not delay the response.
+New unpriced or otherwise unknown costs are stored as SQL `NULL`; Usage Reports and XLSX leave
+those values blank rather than counting them as free. Historical zeroes are left unchanged.
+
+Verified at `32eb6f4d`: fork gate **756 passed, 2 skipped**; **343 targeted tests** passed
+across 16 suites; ESLint and the isolated production build passed. No deployment or publication.
+
 ### Verification and operational impact
 
 - App and test dependency installs succeeded with the documented `--ignore-scripts` commands.

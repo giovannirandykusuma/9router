@@ -38,3 +38,7 @@ Integrated upstream tag/master 1855aa44 over deployed a74154a in an isolated wor
 ## [2026-12-12] direct | Harden scoped discovery and capped usage
 
 Committed `01482297` on `personal/upstream-0.6.1`. Native Gemini denies USD caps, estimates missing token usage, and blocks capped keys on failed debits until persistence recovers. Flat-rate web calls require a committed debit before dispatch. Fork gate: 744 passed, 2 skipped; targeted: 244 passed; production build passed. No deployment.
+
+## [2026-12-12] direct | Preserve soft chat caps and reject unknown USD prices
+
+Committed `32eb6f4d` on `personal/upstream-0.6.1`. Uncapped paid accounting no longer delays responses. USD-capped model calls require a price before dispatch and reuse its snapshot. Reports preserve unknown cost as NULL. Fork gate: 756 passed, 2 skipped; targeted: 343 passed; lint and production build passed. Final review stays with the main session; no deployment.
