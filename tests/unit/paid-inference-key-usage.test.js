@@ -83,7 +83,11 @@ it.each([
   mocks[route].mockResolvedValue({ success: true, response: Response.json({ ok: true }),
     billableUnits: route === "video" ? undefined : units });
   expect((await send(route, key)).status).toBe(200);
-  const row = adapter.get("SELECT apiKeyId, connectionId, endpoint, meta FROM usageHistory WHERE apiKey = ?", [key]);
+  const row = await vi.waitFor(() => {
+    const saved = adapter.get("SELECT apiKeyId, connectionId, endpoint, meta FROM usageHistory WHERE apiKey = ?", [key]);
+    expect(saved).toBeDefined();
+    return saved;
+  });
   expect(row).toMatchObject({ apiKeyId: id, connectionId: "paid-fixture", endpoint: `/v1/${routes[route][0]}` });
   expect(JSON.parse(row.meta)).toEqual(units);
 });
@@ -146,4 +150,51 @@ it("checks the shared USD cap in the debit transaction for overlapping search an
   expect(responses.map((res) => res.status).sort()).toEqual([200, 429]);
   expect(mocks.search.mock.calls.length + mocks.fetch.mock.calls.length).toBe(1);
   expect((await db.getApiKeyPeriodUsage(key, "daily")).cost).toBeCloseTo(0.008);
+});
+
+
+it.each(["search", "fetch", "tts", "stt", "video"])("does not wait for an uncapped %s usage write", async (route) => {
+  const { key } = await db.createApiKey(`Best effort ${route}`, "fixture");
+  const usageDb = await import("@/lib/usageDb.js");
+  const stuck = vi.spyOn(usageDb, "saveRequestUsage").mockReturnValue(new Promise(() => {}));
+  try {
+    mocks[route].mockResolvedValue({ success: true, response: Response.json({ ok: true }), data: {} });
+    expect((await send(route, key)).status).toBe(200);
+    expect(stuck).toHaveBeenCalledTimes(1);
+  } finally {
+    stuck.mockRestore();
+  }
+}, 1500);
+
+it("keeps failed/missing prices unknown and uses a snapshot without reading pricing after dispatch", async () => {
+  const { resolveUsdCapPricing } = await import("@/sse/services/usdCapPricing.js");
+  const { queryReport } = await import("@/lib/usage-reports/query.js");
+  const { saveUsageStats } = await import("open-sse/handlers/chatCore/requestDetail.js");
+  const model = "pricing-contact-fixture";
+  await db.updatePricing({ openai: { [model]: { input: 2, output: 4 }, "explicit-free-fixture": { input: 0, output: 0 } } });
+  const { pricingSnapshot } = await resolveUsdCapPricing({ limit: { type: "usd" } }, "openai", model);
+  const tokens = { prompt_tokens: 5, completion_tokens: 10 };
+  const { normalizeFilters } = await import("@/lib/usage-reports/filters.js");
+  const today = new Date().toISOString().slice(0, 10);
+  const { saveRequestUsage } = await import("@/lib/usageDb.js");
+  await saveRequestUsage({ provider: "openai", model: "unpriced-usage-fixture", tokens });
+  await saveRequestUsage({ provider: "openai", model: "explicit-free-fixture", tokens });
+  const all = adapter.all.bind(adapter);
+  const failingPricing = vi.spyOn(adapter, "all").mockImplementation((sql, params) => {
+    if (params?.[0] === "pricing") throw new Error("synthetic post-dispatch pricing failure");
+    return all(sql, params);
+  });
+  try {
+    await saveRequestUsage({ provider: "openai", model: "failed-pricing-fixture", tokens });
+    saveUsageStats({ provider: "openai", model, tokens, pricingSnapshot, silent: true });
+    await vi.waitFor(() => expect(adapter.get("SELECT cost FROM usageHistory WHERE model = ?", [model])?.cost).toBeCloseTo(0.00005));
+  } finally {
+    failingPricing.mockRestore();
+  }
+  const report = queryReport(adapter, normalizeFilters(new URLSearchParams({ startDate: today, endDate: today, timezone: "UTC" })));
+  const costs = new Map(report.byModel.map((row) => [row.model, row.cost]));
+  expect(costs.get("unpriced-usage-fixture")).toBeNull();
+  expect(costs.get("failed-pricing-fixture")).toBeNull();
+  expect(costs.get("explicit-free-fixture")).toBe(0);
+  expect(costs.get(model)).toBeCloseTo(0.00005);
 });

@@ -1,3 +1,5 @@
+import { resolveUsdCapPricing } from "../services/usdCapPricing.js";
+import { recordRequiredUsage, usageWriteUnavailable } from "../services/requiredUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -89,7 +91,7 @@ export async function handleEmbeddings(request) {
   const { provider, model } = modelInfo;
 
   // Per-key access control: checked before any credential lookup.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessResolved(keyAccess, modelStr, provider, model);
   if (keyAccessDenied) return keyAccessDenied;
 
@@ -98,6 +100,9 @@ export async function handleEmbeddings(request) {
     log.warn("AUTH", `key-access: provider "${provider}" is not allowed for this key`);
     return errorResponse(HTTP_STATUS.FORBIDDEN, `This API key is not allowed to use provider "${provider}"`);
   }
+
+  const { pricingSnapshot, denied } = await resolveUsdCapPricing(keyAccess, provider, model);
+  if (denied) return denied;
 
   if (modelStr !== `${provider}/${model}`) {
     log.info("ROUTING", `${modelStr} → ${provider}/${model}`);
@@ -153,15 +158,15 @@ export async function handleEmbeddings(request) {
     if (result.success) {
       const usage = exactEmbeddingUsage(result.usage);
       if (usage) {
-        saveRequestUsage({
-          provider,
-          model,
-          connectionId: credentials.connectionId,
-          apiKey,
-          endpoint: url.pathname,
-          tokens: usage,
-          status: "success",
-        }).catch(() => {});
+        const entry = { provider, model, connectionId: credentials.connectionId, apiKey,
+          endpoint: url.pathname, tokens: usage, status: "success", pricingSnapshot };
+        if (pricingSnapshot) {
+          if (!await recordRequiredUsage(entry)) return usageWriteUnavailable();
+        } else {
+          saveRequestUsage(entry).catch(() => {});
+        }
+      } else if (pricingSnapshot) {
+        return usageWriteUnavailable();
       }
       return result.response;
     }

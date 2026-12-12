@@ -1,3 +1,5 @@
+import { resolveUsdCapPricing } from "../services/usdCapPricing.js";
+import { recordRequiredUsage, usageWriteUnavailable } from "../services/requiredUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -99,10 +101,13 @@ export async function handleSystemone(request) {
   }
 
   // Per-key access control: checked before any credential lookup.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccessResolved(keyAccess, modelStr, provider, model);
   const allowedConnectionIds = await getAllowedConnectionIdsForProvider(keyAccess, provider);
   if (keyAccessDenied) return keyAccessDenied;
+
+  const { pricingSnapshot, denied } = await resolveUsdCapPricing(keyAccess, provider, model);
+  if (denied) return denied;
 
   if (modelStr !== `${provider}/${model}`) {
     log.info("ROUTING", `${modelStr} → ${provider}/${model}`);
@@ -149,19 +154,17 @@ export async function handleSystemone(request) {
     });
 
     if (result.success) {
-      if (result.usage) {
-        saveRequestUsage({
-          provider,
-          model,
-          connectionId: credentials.connectionId,
-          apiKey,
-          endpoint: url.pathname,
-          tokens: {
-            ...result.usage,
-            total_tokens: result.usage.prompt_tokens + result.usage.completion_tokens,
-          },
-          status: "success",
-        }).catch(() => {});
+      const usage = result.usage && { ...result.usage, total_tokens: result.usage.prompt_tokens + result.usage.completion_tokens };
+      if (usage) {
+        const entry = { provider, model, connectionId: credentials.connectionId, apiKey,
+          endpoint: url.pathname, tokens: usage, status: "success", pricingSnapshot };
+        if (pricingSnapshot) {
+          if (!await recordRequiredUsage(entry)) return usageWriteUnavailable();
+        } else {
+          saveRequestUsage(entry).catch(() => {});
+        }
+      } else if (pricingSnapshot) {
+        return usageWriteUnavailable();
       }
       return result.response;
     }

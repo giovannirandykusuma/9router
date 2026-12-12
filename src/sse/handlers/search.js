@@ -160,7 +160,7 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
   const reserve = (connectionId) => reserveWebUsage(keyAccess, {
     provider: providerId, model: "search", endpoint: "/v1/search", connectionId, cost: providerConfig?.costPerQuery,
   });
-  const record = (result, connectionId) => keyAccess?.limit ? null : recordPaidUsage(keyAccess, {
+  const record = (result, connectionId) => recordPaidUsage(keyAccess, {
     provider: providerId, model: result.data?.answer?.model || "search", connectionId, endpoint: "/v1/search",
     measuredCostUsd: result.data?.answer ? undefined : result.data?.usage?.search_cost_usd,
     tokens: result.tokens,
@@ -203,7 +203,7 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
       credentials: null,
       log
     });
-    if (result.success) await record(result);
+    if (result.success) record(result);
     return result.response;
   }
 
@@ -278,7 +278,7 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     });
 
     if (result.success) {
-      await record(result, credentials.connectionId);
+      record(result, credentials.connectionId);
       return result.response;
     }
 

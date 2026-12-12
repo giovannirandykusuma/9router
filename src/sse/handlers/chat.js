@@ -1,3 +1,4 @@
+import { resolveUsdCapPricing } from "../services/usdCapPricing.js";
 import "open-sse/index.js";
 
 import {
@@ -301,12 +302,16 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   // Extract userAgent from request
   const userAgent = request?.headers?.get("user-agent") || "";
 
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
+  if (keyAccess?.denied) return keyAccess.denied;
   const allowedConnectionIds = await getAllowedConnectionIdsForProvider(keyAccess, provider);
   if (allowedConnectionIds && allowedConnectionIds.size === 0) {
     log.warn("AUTH", `key-access: provider "${provider}" is not allowed for this key`);
     return errorResponse(HTTP_STATUS.FORBIDDEN, `This API key is not allowed to use provider "${provider}"`);
   }
+
+  const { pricingSnapshot, denied } = await resolveUsdCapPricing(keyAccess, provider, model);
+  if (denied) return denied;
 
   // Try with available accounts (fallback on errors)
   const excludeConnectionIds = new Set();
@@ -360,6 +365,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       connectionId: credentials.connectionId,
       userAgent,
       apiKey,
+      pricingSnapshot,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
       headroomEnabled: !!chatSettings.headroomEnabled,

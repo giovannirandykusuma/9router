@@ -133,21 +133,22 @@ async function ensureRingInitialized() {
   } catch {}
 }
 
-async function calculateCost(provider, model, tokens) {
-  if (!tokens || !provider || !model) return 0;
+async function calculateCost(provider, model, tokens, pricingSnapshot) {
+  if (!tokens || !provider || !model) return null;
   try {
-    const { getPricingForModel } = await import("./pricingRepo.js");
-    const pricing = await getPricingForModel(provider, model);
-    if (!pricing) return 0;
+    const { getPricingForModel, hasKnownTokenPricing } = await import("./pricingRepo.js");
+    const pricing = pricingSnapshot ?? await getPricingForModel(provider, model);
+    if (!hasKnownTokenPricing(pricing)) return null;
 
     // Delegate the actual math to the single source of truth (avoids the two
     // copies drifting apart — see open-sse/providers/pricing.js for the
     // cache-inclusive prompt_tokens convention this assumes).
     const { calculateCostFromTokens } = await import("open-sse/providers/pricing.js");
-    return calculateCostFromTokens(tokens, pricing);
+    const cost = calculateCostFromTokens(tokens, pricing);
+    return Number.isFinite(cost) && cost >= 0 ? cost : null;
   } catch (e) {
     console.error("Error calculating cost:", e);
-    return 0;
+    return null;
   }
 }
 
@@ -222,7 +223,8 @@ export async function saveRequestUsage(entry, { usdLimit, requireDurable } = {})
     const identity = resolveUsageKey(db, entry.apiKey, entry.provider);
     if (!entry.timestamp) entry.timestamp = new Date().toISOString();
     entry.cost = Number.isFinite(entry.measuredCostUsd) && entry.measuredCostUsd >= 0
-      ? entry.measuredCostUsd : await calculateCost(entry.provider, entry.model, entry.tokens);
+      ? entry.measuredCostUsd : await calculateCost(entry.provider, entry.model, entry.tokens, entry.pricingSnapshot);
+    if (requireDurable && entry.pricingSnapshot && entry.cost === null) return false;
 
     const tokens = entry.tokens || {};
     const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
@@ -263,7 +265,7 @@ export async function saveRequestUsage(entry, { usdLimit, requireDurable } = {})
         [
           entry.timestamp, entry.provider || null, entry.model || null,
           entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
-          promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
+          promptTokens, completionTokens, entry.cost, entry.status || "ok",
           stringifyJson(tokens), stringifyJson(entry.meta || {}), identity?.id ?? null, identity?.name ?? null,
         ]
       );

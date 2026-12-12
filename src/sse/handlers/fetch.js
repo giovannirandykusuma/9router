@@ -165,7 +165,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
   const reserve = (connectionId) => reserveWebUsage(keyAccess, {
     provider: providerId, model: "fetch", endpoint: "/v1/web/fetch", connectionId, cost: providerConfig?.costPerQuery,
   });
-  const record = (result, connectionId) => keyAccess?.limit ? null : recordPaidUsage(keyAccess, {
+  const record = (result, connectionId) => recordPaidUsage(keyAccess, {
     provider: providerId, model: "fetch", connectionId, endpoint: "/v1/web/fetch",
     measuredCostUsd: result.data?.usage?.fetch_cost_usd,
     meta: { queries: 1, providerCredits: result.data?.usage?.provider_credits_used },
@@ -193,7 +193,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
       log
     });
     if (result.success) {
-      await record(result);
+      record(result);
       return new Response(JSON.stringify(result.data), {
         headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
       });
@@ -254,7 +254,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     });
 
     if (result.success) {
-      await record(result, credentials.connectionId);
+      record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, fetchLockKey);
       return new Response(JSON.stringify(result.data), {
         headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }

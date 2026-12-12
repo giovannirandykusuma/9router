@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
   handleChatCore: vi.fn(),
   handleSystemoneCore: vi.fn(),
+  pricing: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
@@ -28,7 +29,8 @@ vi.mock("@/lib/localDb", () => ({
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
-vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null }));
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null, getApiKeyPeriodUsage: async () => ({ cost: 0, tokens: 0 }) }));
+vi.mock("@/lib/db/repos/pricingRepo.js", async (original) => ({ ...(await original()), getPricingForModel: mocks.pricing }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
 vi.mock("@/sse/services/auth.js", async () => ({
   getProviderCredentials: mocks.getProviderCredentials,
@@ -44,6 +46,7 @@ vi.mock("@/sse/services/tokenRefresh.js", () => ({
 vi.mock("open-sse/handlers/chatCore.js", () => ({ handleChatCore: mocks.handleChatCore }));
 vi.mock("open-sse/handlers/systemoneCore.js", async (importOriginal) => ({ ...(await importOriginal()), handleSystemoneCore: mocks.handleSystemoneCore }));
 
+const { POST: responses } = await import("../../src/app/api/v1/responses/route.js");
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 const { handleEmbeddings } = await import("../../src/sse/handlers/embeddings.js");
 const { handleImageGeneration } = await import("../../src/sse/handlers/imageGeneration.js");
@@ -321,4 +324,36 @@ it.each(["Bearer", "x-api-key", "x-goog-api-key", "query"])("meters chat and pas
   expect(limited.status).toBe(429);
   expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(mocks.handleChatCore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ apiKey }));
+});
+
+
+it.each(["chat", "responses", "embeddings"])("denies an unpriced USD-capped %s model before using credentials", async (route) => {
+  fx.keys["sk-open"] = { ...fx.keys["sk-open"], key: "sk-open", limit: { type: "usd", value: 1, reset: "daily" } };
+  mocks.pricing.mockResolvedValueOnce(null);
+  const model = "openai/unpriced-fixture";
+  const result = route === "chat" ? await chat(model, "sk-open")
+    : route === "responses" ? await responses(post("/v1/responses", { model, input: "hi" }, "sk-open"))
+    : await handleEmbeddings(post("/v1/embeddings", { model, input: "hi" }, "sk-open"));
+  expect(result.status).toBe(403);
+  expect((await result.json()).error.code).toBe("model_pricing_unavailable");
+  expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+});
+
+it("fails closed on pricing lookup failure, then snapshots a known zero price", async () => {
+  fx.keys["sk-open"] = { ...fx.keys["sk-open"], key: "sk-open", limit: { type: "usd", value: 1, reset: "daily" } };
+  const prices = { input: 0, output: 0 };
+  mocks.pricing.mockRejectedValueOnce(new Error("synthetic pricing read failure")).mockResolvedValueOnce(prices);
+  mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn" });
+  expect((await chat("openai/model-b", "sk-open")).status).toBe(503);
+  expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  expect((await chat("openai/model-b", "sk-open")).status).toBe(200);
+  expect(mocks.handleChatCore.mock.calls[0][0].pricingSnapshot).toEqual(prices);
+  expect(mocks.handleChatCore.mock.calls[0][0].pricingSnapshot).not.toBe(prices);
+});
+
+it.each([null, { type: "tokens", value: 100, reset: "daily" }])("does not require pricing for chat with this limit: %j", async (limit) => {
+  fx.keys["sk-open"] = { ...fx.keys["sk-open"], key: "sk-open", limit };
+  mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn" });
+  expect((await chat("openai/model-b", "sk-open")).status).toBe(200);
+  expect(mocks.pricing).not.toHaveBeenCalled();
 });

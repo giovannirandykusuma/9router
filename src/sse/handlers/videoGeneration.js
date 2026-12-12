@@ -167,7 +167,7 @@ export async function handleVideoCreate(request, action) {
       log,
     });
     if (result.success) {
-      await record(result);
+      record(result);
       return result.response;
     }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Video generation failed");
@@ -216,7 +216,7 @@ export async function handleVideoCreate(request, action) {
     });
 
     if (result.success) {
-      await record(result, credentials.connectionId);
+      record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, model);
       log.info("VIDEO", `${provider.toUpperCase()} | ${action} accepted (connection ${credentials.connectionId})`);
       return withConnectionHeader(result.response, credentials.connectionId);

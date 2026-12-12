@@ -48,6 +48,17 @@ export async function getPricing() {
   return merged;
 }
 
+// An explicit zero is a price; a missing or invalid rate is not.
+export function hasKnownTokenPricing(pricing) {
+  const validRate = (rate) => Number.isFinite(rate) && rate >= 0;
+  if (!validRate(pricing?.input) || !validRate(pricing?.output)) return false;
+  const optional = ["cached", "reasoning", "cache_creation", "cache_creation_1h"];
+  const validOptional = (rates) => optional.every((key) => rates[key] == null || validRate(rates[key]));
+  const tier = pricing.long_context;
+  return validOptional(pricing) && (!tier || (validRate(tier.threshold) && validOptional(tier)
+    && (!Object.hasOwn(tier, "input") || validRate(tier.input)) && (!Object.hasOwn(tier, "output") || validRate(tier.output))));
+}
+
 export async function getPricingForModel(provider, model) {
   if (!model) return null;
   const userPricing = await getUserPricing();

@@ -115,7 +115,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     if (allowedConnectionIds) return keyAccessDeniedResponse(keyAccess, modelStr);
     const result = await handleTtsCore({ provider, model, input: body.input, responseFormat, language, style });
     if (result.success) {
-      await record(result);
+      record(result);
       return result.response;
     }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
@@ -141,7 +141,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
         if (provider === "ollama-local" && !allowedConnectionIds) {
           const result = await handleTtsCore({ provider, model, input: body.input, credentials: null, responseFormat, language, style });
           if (result.success) {
-            await record(result);
+            record(result);
             return result.response;
           }
           return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
@@ -156,7 +156,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
 
     if (result.success) {
-      await record(result, credentials.connectionId);
+      record(result, credentials.connectionId);
       await clearAccountError(credentials.connectionId, credentials, model);
       return result.response;
     }

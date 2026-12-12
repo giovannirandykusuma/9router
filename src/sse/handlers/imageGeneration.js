@@ -1,3 +1,4 @@
+import { unmeteredLimitResponse } from "../services/paidUsage.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -89,15 +90,16 @@ export async function handleImageRequestBody(request, body) {
   if (!body.prompt) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: prompt");
 
   // Per-key access control: requested target, before combo expansion.
-  const keyAccess = await getKeyAccessContext(request);
+  const keyAccess = await getKeyAccessContext(request, { metering: true });
   const keyAccessDenied = await enforceKeyAccess(keyAccess, modelStr);
   if (keyAccessDenied) return keyAccessDenied;
+  if (keyAccess?.limit?.type === "usd") return unmeteredLimitResponse(keyAccess, "image generation");
 
   // Combo expansion: model may be a combo name → run fallback/round-robin across models
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
     let activeModels = comboModels;
-    if (keyAccess) {
+    if (keyAccess?.restricted) {
       const pruned = await pruneComboModelsForKey(keyAccess, comboModels, modelStr);
       if (!pruned || pruned.length === 0) {
         return keyAccessDeniedResponse(keyAccess, modelStr);

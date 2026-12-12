@@ -15,9 +15,11 @@ export function hasFlatWebPrice(config) {
   return Number.isFinite(config?.costPerQuery) && config.costPerQuery > 0;
 }
 
-export async function recordPaidUsage(access, entry) {
-  if (!access?.apiKey) return;
-  await saveRequestUsage({ apiKey: access.apiKey, status: "success", distinctRequest: true, ...entry });
+export function recordPaidUsage(access, entry) {
+  if (!access?.apiKey || access.limit) return;
+  void Promise.resolve().then(() => saveRequestUsage({
+    apiKey: access.apiKey, status: "success", distinctRequest: true, ...entry,
+  })).catch((error) => console.error("Failed to save paid usage:", error));
 }
 
 // A capped flat-rate query needs a durable, acknowledged debit before the

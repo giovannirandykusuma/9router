@@ -97,7 +97,7 @@ export async function handleStt(request) {
     if (allowedConnectionIds) return errorResponse(HTTP_STATUS.FORBIDDEN, "This API key requires a selected provider account");
     const result = await handleSttCore({ provider, model, formData, sttConfig: AI_PROVIDERS[provider]?.sttConfig, transport: modelTransport });
     if (result.success) {
-      await record(result);
+      record(result);
       return result.response;
     }
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "STT failed");
@@ -142,7 +142,7 @@ export async function handleStt(request) {
         if (credentials.accessToken !== previous) result = await handleSttCore({ ...args, credentials });
       }
       if (result.success) {
-        await record(result, credentials.connectionId);
+        record(result, credentials.connectionId);
         if (isCodex) await clearAccountError(credentials.connectionId, credentials, model);
         return result.response;
       }
