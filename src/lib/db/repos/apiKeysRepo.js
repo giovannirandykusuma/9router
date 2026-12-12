@@ -5,6 +5,14 @@ import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAcce
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
 
+// Compatibility fields for JSON backup/restore only. Never expose on runtime
+// key records or feed them into enforcement.
+const RETIRED_LIMIT_COLUMNS = [
+  "dailyTokenLimit", "dailyInputTokenLimit", "dailyOutputTokenLimit",
+  "monthlyTokenLimit", "monthlyInputTokenLimit", "monthlyOutputTokenLimit",
+  "monthlyRequestLimit", "monthlyBudget",
+];
+
 function limitFromColumns(row) {
   if (!row.limitType || !(row.limitValue > 0)) return null;
   return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
@@ -41,13 +49,13 @@ export function normalizeRpmLimit(value) {
 export function insertApiKeyRow(db, k, access = KEY_ACCESS_UNRESTRICTED) {
   const cols = keyAccessToColumns(access);
   db.run(
-    `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, rpmLimit, note, limitType, limitValue, limitReset, expiresAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString(), cols.accessRestricted, cols.accessAllow, normalizeRpmLimit(k.rpmLimit), k.note || null, ...limitToColumns(k.limit), k.expiresAt || null]
+    `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, rpmLimit, note, limitType, limitValue, limitReset, expiresAt, ${RETIRED_LIMIT_COLUMNS.join(", ")}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${RETIRED_LIMIT_COLUMNS.map(() => "?").join(", ")})`,
+    [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString(), cols.accessRestricted, cols.accessAllow, normalizeRpmLimit(k.rpmLimit), k.note || null, ...limitToColumns(k.limit), k.expiresAt || null, ...RETIRED_LIMIT_COLUMNS.map((name) => k[name] ?? null)]
   );
 }
 
-export function rowToApiKey(row) {
-  return rowToKey(row);
+export function serializeApiKeyForBackup(row) {
+  return { ...rowToKey(row), ...Object.fromEntries(RETIRED_LIMIT_COLUMNS.map((name) => [name, row[name] ?? null])) };
 }
 
 export async function getApiKeyByKey(key) {

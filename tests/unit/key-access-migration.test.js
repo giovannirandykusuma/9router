@@ -156,3 +156,25 @@ it("migrates a v4 fork database without changing keys, policies, or MCP rows", a
   expect((await db.getApiKeyById("corrupt")).access).toEqual({ restricted: true, allow: [] });
   expect(await db.validateApiKey("sk-fixture-legacy")).toBe(false);
 });
+
+
+it("round-trips all retired limit values without exposing them on runtime keys", async () => {
+  writeLegacyDb(tempDir);
+  const { db, adapter } = await boot();
+  const legacy = {
+    dailyTokenLimit: 0, dailyInputTokenLimit: 11, dailyOutputTokenLimit: 12,
+    monthlyTokenLimit: 20, monthlyInputTokenLimit: 21, monthlyOutputTokenLimit: 22,
+    monthlyRequestLimit: 30, monthlyBudget: 4.75,
+  };
+  adapter.run(`UPDATE apiKeys SET ${Object.keys(legacy).map((name) => `${name} = ?`).join(", ")} WHERE id = 'k1'`, Object.values(legacy));
+  const access = { restricted: true, allow: ["Main"], allowedProviders: ["codex"], allowedConnections: ["a"] };
+  const current = { access, limit: { type: "tokens", value: 1500, reset: "weekly" }, rpmLimit: 60, note: "fixture", expiresAt: "2099-01-01T00:00:00.000Z" };
+  await db.updateApiKey("k1", current);
+  const backup = JSON.parse(JSON.stringify(await db.exportDb()));
+  expect(backup.apiKeys.find(({ id }) => id === "k1")).toMatchObject({ ...legacy, ...current });
+  await db.importDb(backup);
+  expect(adapter.get("SELECT * FROM apiKeys WHERE id = 'k1'")).toMatchObject(legacy);
+  const key = await db.getApiKeyById("k1");
+  expect(key).toMatchObject(current);
+  for (const field of Object.keys(legacy)) expect(key).not.toHaveProperty(field);
+});
