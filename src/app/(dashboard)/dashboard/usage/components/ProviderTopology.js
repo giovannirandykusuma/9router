@@ -49,6 +49,7 @@ function ProviderNode({ data }) {
       className="relative flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 transition-all duration-300 bg-bg"
       style={{
         borderColor: active ? color : "var(--color-border)",
+        boxShadow: active ? `0 0 0 3px ${color}18, 0 0 22px ${color}38` : "none",
         minWidth: "150px",
       }}
     >
@@ -120,6 +121,7 @@ function RouterNode({ data }) {
           : "border-primary bg-primary/5 shadow-md"
       }`}
     >
+      {moving && <span aria-hidden className="topology-router-aura" />}
       <Handle type="source" position={Position.Top} id="top" className="!bg-transparent !border-0 !w-0 !h-0" />
       <Handle type="source" position={Position.Bottom} id="bottom" className="!bg-transparent !border-0 !w-0 !h-0" />
       <Handle type="source" position={Position.Left} id="left" className="!bg-transparent !border-0 !w-0 !h-0" />
@@ -185,7 +187,7 @@ function buildLayout(providers, activity, lastSet, errorSet, motion) {
 
   const edgeStyle = (active, last, error) => {
     if (error) return { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 };
-    if (active) return { stroke: "#22d3ee", strokeWidth: 3, opacity: 1 };
+    if (active) return { stroke: "#22d3ee", strokeWidth: 3.5, opacity: 1 };
     if (last) return { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.8 };
     return { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.6 };
   };
@@ -330,7 +332,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
         </ReactFlow>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-3 px-1 text-[11px] text-text-muted">
-        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-cyan-400" />Active</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-gradient-to-r from-primary to-cyan-400" />Active</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-amber-500" />Last</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-red-500" />Error</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-border" />Idle</span>
