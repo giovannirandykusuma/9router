@@ -139,7 +139,16 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
     targetFormat === FORMATS.KIRO &&
     (sourceFormat === FORMATS.OPENAI || sourceFormat === FORMATS.CLAUDE);
   if (!kiroThinkingMappedByTranslator) {
+    const codexSummary = provider === "codex" && sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === sourceFormat
+      ? result.reasoning?.summary
+      : undefined;
     applyThinking(targetFormat, model, result, provider, thinkingIntent);
+    // Codex normalization uses Chat-style effort, but its executor accepts native
+    // Responses reasoning. Keep explicit summaries without defaulting them on Lite.
+    if (typeof codexSummary === "string" && result.reasoning_effort !== undefined) {
+      result.reasoning = { effort: result.reasoning_effort, summary: codexSummary };
+      delete result.reasoning_effort;
+    }
   }
 
   // Always normalize to clean OpenAI format when target is OpenAI
