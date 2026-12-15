@@ -1,7 +1,15 @@
 // Process-local request lifetimes. No age-based expiry: reasoning streams can
 // legitimately run for minutes. Each owner must release its own request once.
-export function createActiveRequestTracker(pending, onChange, onError) {
+export function createActiveRequestTracker(pending, onChange, onError, onActivity = () => {}) {
   const requests = new Map();
+  const groupCounts = new Map(); // provider/account/model -> live count (upstream topology sync)
+  const groupKey = (r) => JSON.stringify([r.connectionId, r.model, r.provider]);
+  const bumpGroup = (r, delta) => {
+    const key = groupKey(r);
+    const next = (groupCounts.get(key) || 0) + delta;
+    if (next > 0) groupCounts.set(key, next); else groupCounts.delete(key);
+    if ((delta > 0 && next === 1) || (delta < 0 && next === 0)) onActivity();
+  };
   function adjust(model, provider, connectionId, delta) {
     const key = provider ? `${model} (${provider})` : model;
     const bump = (counts) => {
@@ -25,14 +33,20 @@ export function createActiveRequestTracker(pending, onChange, onError) {
     }
     const id = Symbol();
     const finish = (failed = false) => {
+      const entry = requests.get(id);
       if (!requests.delete(id)) return;
+      bumpGroup(entry, -1);
       adjust(model, provider, connectionId, -1);
       if (failed && provider) onError(provider);
       onChange();
     };
-    requests.set(id, { model, provider, connectionId, finish });
+    const record = { model, provider, connectionId, finish };
+    requests.set(id, record);
+    bumpGroup(record, 1);
     adjust(model, provider, connectionId, 1);
     onChange();
     return finish;
   };
+  track.getActiveProviders = () => [...new Set([...requests.values()].map((r) => r.provider).filter(Boolean))];
+  return track;
 }

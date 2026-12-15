@@ -7,6 +7,8 @@ import {
   Handle,
   Position,
   Controls,
+  useStore,
+  useUpdateNodeInternals,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
@@ -153,6 +155,38 @@ RouterNode.propTypes = {
 const nodeTypes = { provider: ProviderNode, router: RouterNode };
 const edgeTypes = { topology: StormEdge };
 
+// Grace period before forcing a DOM re-measure of nodes xyflow lost track of.
+const REMEASURE_DELAY_MS = 250;
+
+// Ids of rendered nodes that xyflow has no handle bounds for (= not measured).
+const unmeasuredNodeIds = (s) => {
+  const ids = [];
+  s.nodeLookup.forEach((n) => {
+    if (!n.hidden && !n.internals.handleBounds) ids.push(n.id);
+  });
+  return ids.join(",");
+};
+
+// Safety net, rendered inside <ReactFlow>. xyflow re-measures a node only when
+// its ResizeObserver reports a size change. When it drops a node's measurement
+// right after that observer already reported the current size, nothing ever
+// fires again: the node stays `visibility: hidden` and its edges are never
+// drawn, while the DOM element itself has a perfectly good size. Seen as
+// "canvas blank, only the 9Router chip comes back on a request" (the router's
+// badge changes its size; provider chips never change size). If nodes are
+// still unmeasured after a short grace period, measure them straight from the
+// DOM instead of waiting for a resize that will not come.
+function MeasurementGuard() {
+  const missing = useStore(unmeasuredNodeIds);
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    if (!missing) return undefined;
+    const id = setTimeout(() => updateNodeInternals(missing.split(",")), REMEASURE_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [missing, updateNodeInternals]);
+  return null;
+}
+
 // Place N nodes evenly along an ellipse around the router center.
 function buildLayout(providers, activity, lastSet, errorSet, motion) {
   const nodeW = 180;
@@ -185,10 +219,9 @@ function buildLayout(providers, activity, lastSet, errorSet, motion) {
     draggable: false,
   });
 
-  const edgeStyle = (active, last, error) => {
+  const edgeStyle = (active, error) => {
     if (error) return { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 };
     if (active) return { stroke: "#22d3ee", strokeWidth: 3.5, opacity: 1 };
-    if (last) return { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.8 };
     return { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.6 };
   };
 
@@ -259,9 +292,36 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
   const errorKey = normalizeProviderId(errorProvider);
   const lastSet = useMemo(() => new Set(lastKey ? [lastKey] : []), [lastKey]);
   const errorSet = useMemo(() => new Set(errorKey ? [errorKey] : []), [errorKey]);
-  const { nodes, edges } = useMemo(
+  const { nodes: layoutNodes, edges } = useMemo(
     () => buildLayout(providers, activity, lastSet, errorSet, motion),
     [providers, activity, lastSet, errorSet, motion]
+  );
+
+  // Carry xyflow's own measurements across layout rebuilds. buildLayout returns
+  // fresh node objects on every activity change; without `measured` on them,
+  // xyflow discards each node's size and handle bounds, hides the node and
+  // drops its edges until a ResizeObserver re-measure that can be missed
+  // (see MeasurementGuard). Persisting the reported dimensions keeps nodes
+  // measured, edges drawn and fitView aware of every node.
+  const [measuredById, setMeasuredById] = useState({});
+  const onNodesChange = useCallback((changes) => {
+    const updates = {};
+    let any = false;
+    for (const c of changes) {
+      if (c.type === "dimensions" && c.dimensions?.width > 0 && c.dimensions?.height > 0) {
+        updates[c.id] = { width: c.dimensions.width, height: c.dimensions.height };
+        any = true;
+      }
+    }
+    if (!any) return;
+    setMeasuredById((prev) => {
+      const changed = Object.entries(updates).some(([id, d]) => prev[id]?.width !== d.width || prev[id]?.height !== d.height);
+      return changed ? { ...prev, ...updates } : prev;
+    });
+  }, []);
+  const nodes = useMemo(
+    () => layoutNodes.map((n) => (measuredById[n.id] ? { ...n, measured: measuredById[n.id] } : n)),
+    [layoutNodes, measuredById]
   );
 
   // Stable key — only remount when provider list changes
@@ -282,11 +342,18 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let timer;
     const ro = new ResizeObserver(() => {
-      if (rfInstance.current) rfInstance.current.fitView(fitOpts);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (rfInstance.current) rfInstance.current.fitView(fitOpts);
+      }, 120);
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
   }, []);
 
   // Re-fit when node count/layout changes
@@ -311,6 +378,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
           key={providersKey}
           nodes={nodes}
           edges={edges}
+          onNodesChange={onNodesChange}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           fitView
@@ -329,11 +397,11 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
           elementsSelectable={false}
         >
           <Controls showInteractive={false} className="react-flow-controls-custom" />
+          <MeasurementGuard />
         </ReactFlow>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-3 px-1 text-[11px] text-text-muted">
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-gradient-to-r from-primary to-cyan-400" />Active</span>
-        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-amber-500" />Last</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-red-500" />Error</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-border" />Idle</span>
       </div>

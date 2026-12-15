@@ -14,6 +14,7 @@ function maskApiKey(key) {
   return trimmed.slice(0, 8) + "***" + trimmed.slice(-4);
 }
 
+const ERROR_HIGHLIGHT_MS = 10 * 1000;
 const RING_CAP = 50;
 const CONN_CACHE_TTL_MS = 30 * 1000;
 const PERIOD_MS = { "24h": 86400000, "7d": 604800000, "30d": 2592000000, "60d": 5184000000 };
@@ -156,10 +157,21 @@ if (!global._activeRequestTracker) {
   global._activeRequestTracker = createActiveRequestTracker(
     pendingRequests,
     () => scheduleStatsEvent("pending"),
-    (provider) => { lastErrorProvider.provider = provider.toLowerCase(); lastErrorProvider.ts = Date.now(); }
+    (provider) => {
+      lastErrorProvider.provider = provider.toLowerCase();
+      lastErrorProvider.ts = Date.now();
+      clearTimeout(lastErrorProvider.timer);
+      lastErrorProvider.timer = setTimeout(() => scheduleStatsEvent("pending"), ERROR_HIGHLIGHT_MS);
+      lastErrorProvider.timer.unref?.();
+    },
+    () => statsEmitter.emit("activity")
   );
 }
 export const trackPendingRequest = global._activeRequestTracker;
+
+export function getActiveProviders() {
+  return global._activeRequestTracker.getActiveProviders();
+}
 
 export async function getActiveRequests() {
   const activeRequests = [];
@@ -202,7 +214,7 @@ export async function getActiveRequests() {
     })
     .slice(0, 20);
 
-  const errorProvider = (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "";
+  const errorProvider = (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "";
   const pending = {
     byModel: { ...pendingRequests.byModel },
     byAccount: Object.fromEntries(Object.entries(pendingRequests.byAccount).map(([id, counts]) => [id, { ...counts }])),
@@ -424,7 +436,7 @@ export async function getUsageStats(period = "all") {
     pending: pendingRequests,
     activeRequests: [],
     recentRequests,
-    errorProvider: (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "",
+    errorProvider: (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "",
   };
 
   // Active requests
