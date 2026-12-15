@@ -11,9 +11,9 @@ const credentials = { connectionId: "fixture", accessToken: "fixture-token" };
 afterEach(() => vi.restoreAllMocks());
 
 describe("Codex GPT-6 Sol/Luna transport", () => {
-  it.each([["gpt-6.2-sol", 500000], ["gpt-6.2-astra", 272000]])(
+  it.each([["gpt-6.2-sol", 500000, { input: 2, output: 10 }], ["gpt-6.2-astra", 272000, { input: 8, output: 40 }]])(
     "lists %s with verified limits and preserves conservative effort forwarding",
-    (model, contextWindow) => {
+    (model, contextWindow, price) => {
       const entry = getModelsByProviderId("codex").find((item) => item.id === model);
       expect(entry?.responsesLite).toBe(true);
       expect(entry?.upstreamModelId).toBeUndefined();
@@ -21,7 +21,8 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
         vision: true, reasoning: true, search: true, tools: true, audioInput: false,
         thinkingFormat: "openai", thinkingCanDisable: false, contextWindow, maxOutput: null,
       });
-      expect(getPricingForModel("codex", model)).toBeNull();
+      // v0.6.2 backfilled upstream pricing for these models.
+      expect(getPricingForModel("codex", model)).toMatchObject(price);
       expect(getThinkingLevels("codex", model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
       const executor = new CodexExecutor();
       expect(executor.buildHeaders(credentials, true, null, model)["x-openai-internal-codex-responses-lite"]).toBe("true");

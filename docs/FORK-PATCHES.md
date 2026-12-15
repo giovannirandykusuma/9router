@@ -2,6 +2,20 @@
 
 This branch started from upstream **v0.5.86** (`39e36d3d`) and previously integrated stable upstream **v0.5.119** (`1855aa44`) over deployed fork `a74154a`, retaining reports, key/account isolation, MCP, and other custom patches. Upstream's v0.5.119 tag left its dashboard package at 0.5.116. That integration corrected the app package to 0.5.119, the fully integrated release, without changing the independently versioned CLI package. `/api/version` compares that app release against npm and separately returns `buildVersion` when the container supplies a matching `<app>-fork-<full Git SHA>` via `APP_VERSION`; absent, malformed, or mismatched build metadata is reported as null. The dashboard uses the same app package version. Use the Git revision and image digest to identify the exact fork build. It is an independently maintained selection of upstream pull-request changes, not an upstream release or an endorsement of unmerged PRs.
 
+## v0.6.2 integration (not deployed)
+
+Merged upstream `v0.6.2` (`467e8ed720641e9fb1fbb22545c56036c10078be`) into `personal/upstream-0.6.1`
+(`5a8f8cac`). No DB schema change. Conflicts:
+
+- `open-sse/executors/codex.js`: the only conflict was the comment above `classifyCodexBootstrapFrame`. Kept upstream's keepalive-hold and time-bounded bootstrap together with the fork's 413 handling, encrypted-content recovery, strict defaults, quota recovery and startup 429/`rate_limit_error` failover, plus the fork's `CODEX_SSE_CONTEXT_OVERFLOW_PATTERNS`.
+- `ProviderTopology.js`: kept the fork's live request counts and `StormEdge` strands and took upstream's router aura/icon/label/badge animations. The router animation follows the fork's motion policy (hidden tab or reduced motion). Upstream's per-edge `TopologyEdge` was dropped because `StormEdge` replaces it. Upstream's CSS in `globals.css` merged cleanly.
+- `src/lib/oauth/utils/server.js`: kept both the MCP-gateway session helpers and upstream's Google AI plan and ChatGPT loopback proxies.
+- `golden-url-header.test.js.snap`: regenerated; diffs are the 0.6.2 version headers, the new chatgpt entry and the fork's `sdk-cli` Claude User-Agent. Four pre-existing cline/codebuddy cases still fail on macOS (host platform values); they pass on linux.
+
+Kept: `CLAUDE_CODE_ENTRYPOINT = "sdk-cli"`, the fork's `gpt-6.2-astra`/`gpt-6.2-sol` Lite shape, upstream's `gpt-6.3-astra` and `[1m]`. `CODEX_CLI_VERSION` is `0.177.1`.
+Test updates: Codex version strings, `app-version` (0.6.2), and `codex-gpt6-lite` (v0.6.2 backfilled pricing for gpt-6.2-sol/astra).
+Known fork-base failure: `unit/v1-model-lookup-3588.test.js` (extra `skipDynamicFetch`/`targetIdentifier` args); it fails on `5a8f8cac` too.
+
 ## v0.6.1 integration (2026-12-12, not deployed)
 
 Merged upstream `v0.6.1` (`2fb8f56fc8c3ea1a6c583e13a6dd46f8788563ce`) into fork base
