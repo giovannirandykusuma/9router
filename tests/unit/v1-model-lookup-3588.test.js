@@ -33,7 +33,7 @@ describe("GET /v1/models/{id}", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(chatModel);
-    expect(mocks.buildModelsList).toHaveBeenCalledWith(["llm"], { keyAccess: null });
+    expect(mocks.buildModelsList).toHaveBeenCalledWith(["llm"], { keyAccess: null, skipDynamicFetch: false, targetIdentifier: "cc/claude-sonnet-5" });
   });
 
   it("also handles a decoded slash in a single catch-all segment", async () => {

@@ -58,7 +58,7 @@ describe("authoritative topology concurrency", () => {
 
   it("wires availability, totals and bounded badges into the existing graph", () => {
     const usage = readFileSync(new URL("../../src/shared/components/UsageStats.js", import.meta.url), "utf8");
-    expect(usage).toMatch(/<ProviderTopology[\s\S]*?live=\{live\}/);
+    expect(usage).toMatch(/<MemoProviderTopology[\s\S]*?live=\{live\}/);
     expect(source).toContain("activeCount: activity.total");
     expect(source).toContain("Count unavailable · reconnecting");
     expect(source).toContain("8 strands");
