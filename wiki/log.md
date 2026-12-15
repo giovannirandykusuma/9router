@@ -46,3 +46,9 @@ Committed `32eb6f4d` on `personal/upstream-0.6.1`. Uncapped paid accounting no l
 ## [2026-12-12] direct | Require exact node quotes and commit Gemini usage before audio
 
 Committed `e2f14bb4` on `personal/upstream-0.6.1`. USD-capped custom nodes require an exact configured quote; token-capped Gemini buffers audio until the debit commits. Fork gate: 763 passed, 2 skipped; targeted: 350 passed; lint and production build passed. Earlier test runs initialized the default local SQLite file before fixture setup; the fixture now sets its isolated data directory before loading gateway modules. No deployment or independent reviewer started here.
+
+## [2026-12-16] direct | Deploy and verify Codex Responses reasoning summaries
+
+Production host `strangeshi` runs GHCR image `0.6.3-fork-33bff23-cli-c2.1.330-o0.177.3`, built from `33bff238` on `personal/mcp-gateway` by `.github/workflows/fork-image.yml` ([run 49648633449](https://github.com/giovannirandykusuma/9router/actions/runs/49648633449)). Image digest: `sha256:bc91d4b35b9e5cb572eaadf4c7c17da18513c519363d0c2e07323d0776de0182`. First attempt rolled back on an MCP authorization probe timeout; the retry passed the existing authorization and health gates. Verified that both generic Responses and native Codex requests streamed nonempty summary deltas when explicitly requested. The deployed image and healthy endpoint were rechecked after rollout. Rollback container: `9router-responses-summary-rollback-20261216-052427`. A missing summary on a single completed request is not proof of regression: upstream can omit summaries with `auto`.
+
+Floorit `a875492` enables the opt-in for GPT reasoning models on this Codex route, with the compatible rpi build; Sol at medium was verified through Paseo. This wiki entry is documentation only and did not rebuild or redeploy the image.
