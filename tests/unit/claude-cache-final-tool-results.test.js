@@ -106,3 +106,33 @@ describe("conversation-tail breakpoint uses the 1h ttl (cache-ttl-1h)", () => {
     for (const m of marks) expect(m).toEqual(ONE_H);
   });
 });
+
+describe("top-level automatic cache_control is aligned to 1h (no TTL-mismatch 400)", () => {
+  const top = () => ({ type: "ephemeral" });
+  const fns = [
+    ["anchorClaudeCache", (b) => anchorClaudeCache(b)],
+    ["prepareClaudeRequest", (b) => prepareClaudeRequest(b, "claude")],
+  ];
+  for (const [name, run] of fns) {
+    it(`${name}: body ending on a tool_result`, () => {
+      const body = { ...loop(), cache_control: top() };
+      const out = run(body);
+      expect(out.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+      expect(out.messages[out.messages.length - 1].content.at(-1).cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    });
+    it(`${name}: first-turn plain user message`, () => {
+      const body = {
+        model: "claude-sonnet-4-5", max_tokens: 1024, cache_control: top(),
+        system: [text("sys")],
+        messages: [{ role: "user", content: [text("hello")] }],
+      };
+      const out = run(body);
+      expect(out.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+      // prepareClaudeRequest marks no first-turn user block; automatic caching places it.
+      if (name === "anchorClaudeCache") expect(out.messages[0].content[0].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    });
+  }
+  it("leaves bodies without top-level cache_control untouched", () => {
+    expect("cache_control" in anchorClaudeCache(loop())).toBe(false);
+  });
+});

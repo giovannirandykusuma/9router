@@ -421,7 +421,15 @@ export function ensureTrailingUserTurn(messages, originalLastRole) {
   return [...messages, { role: ROLE.USER, content: [{ type: CLAUDE_BLOCK.TEXT, text: TRAILING_USER_PLACEHOLDER }] }];
 }
 
-// Put a 5m breakpoint on the last cache-eligible block of a message.
+// Anthropic automatic caching (top-level body.cache_control) puts its own
+// breakpoint on the last block; an explicit marker there with a different TTL
+// is a 400. Our tail markers are 1h, so align the top-level field to 1h.
+function alignAutomaticCacheTtl(body) {
+  const cc = body?.cache_control;
+  if (cc && typeof cc === "object" && !Array.isArray(cc)) body.cache_control = { ...cc, ttl: CACHE_CONTROL_1H.ttl };
+}
+
+// Put a 1h breakpoint on the last cache-eligible block of a message.
 // thinking/redacted_thinking blocks do not accept cache_control.
 function markLastCacheableBlock(msg) {
   if (!Array.isArray(msg?.content)) return false;
@@ -457,6 +465,7 @@ function markFinalToolResults(body) {
 // (normalize, tool dedupe, token savers) — otherwise the anchor drifts off the tail.
 export function anchorClaudeCache(body) {
   if (!body || typeof body !== "object") return body;
+  alignAutomaticCacheTtl(body);
   if (Array.isArray(body.messages)) {
     for (const msg of body.messages) normalizeMessageContent(msg);
   }
@@ -608,6 +617,8 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
       }
     }
   }
+
+  alignAutomaticCacheTtl(body);
 
   // 1. System: remove all cache_control, add only to last block with ttl 1h
   if (body.system && Array.isArray(body.system)) {
