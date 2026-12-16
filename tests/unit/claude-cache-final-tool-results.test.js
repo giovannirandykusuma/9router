@@ -159,3 +159,34 @@ describe("nested tool_result.content[] client markers are stripped", () => {
     expect(nested(prepareClaudeRequest(withNested(), "claude"))).toBe(false);
   });
 });
+
+describe("deep nested client markers are stripped (content[] and source.content[] at any depth)", () => {
+  const M = { type: "ephemeral" };
+  const mk = (blocks) => {
+    const b = loop();
+    b.messages[2].content = blocks;
+    return b;
+  };
+  const hasMarker = (v) => JSON.stringify(v).includes('"cache_control"');
+  const shapes = {
+    "tool_result > search_result > text": () => [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "search_result", source: "s", title: "t", content: [text("x", { cache_control: M })] }] }],
+    "tool_result > document.source.content > text": () => [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "document", source: { type: "content", content: [text("x", { cache_control: M })] } }] }],
+    "top-level document.source.content > text": () => [{ type: "tool_result", tool_use_id: "t1", content: "ok" }, { type: "document", source: { type: "content", content: [text("x", { cache_control: M })] } }],
+  };
+  for (const [name, build] of Object.entries(shapes)) {
+    for (const [fn, run] of [["anchorClaudeCache", (b) => anchorClaudeCache(b)], ["prepareClaudeRequest", (b) => prepareClaudeRequest(b, "claude")]]) {
+      it(`${fn}: ${name}`, () => {
+        const out = run(mk(build()));
+        expect(hasMarker(out.messages[2])).toBe(false);
+      });
+    }
+  }
+  it("tool_use.input.cache_control is untouched", () => {
+    const b = loop();
+    b.messages[1].content[1].input = { cache_control: { type: "ephemeral" }, path: "a" };
+    for (const out of [anchorClaudeCache(structuredClone(b)), prepareClaudeRequest(structuredClone(b), "claude")]) {
+      const tu = out.messages[1].content.find((x) => x.type === "tool_use");
+      expect(tu.input.cache_control).toEqual({ type: "ephemeral" });
+    }
+  });
+});

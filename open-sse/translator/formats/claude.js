@@ -434,14 +434,22 @@ function alignAutomaticCacheTtl(body) {
 // top-level block markers are stripped.
 function stripNestedCacheControl(messages) {
   if (!Array.isArray(messages)) return;
+  // Descend only through content[] and source.content[]; never tool_use.input,
+  // input_schema or other fields (a cache_control key there can be real data).
+  const walk = (block) => {
+    for (const list of [block.content, block.source?.content]) {
+      if (!Array.isArray(list)) continue;
+      for (const inner of list) {
+        if (!inner || typeof inner !== "object") continue;
+        delete inner.cache_control;
+        walk(inner);
+      }
+    }
+  };
   for (const msg of messages) {
     if (!Array.isArray(msg?.content)) continue;
     for (const block of msg.content) {
-      if (block && Array.isArray(block.content)) {
-        for (const inner of block.content) {
-          if (inner && typeof inner === "object") delete inner.cache_control;
-        }
-      }
+      if (block && typeof block === "object") walk(block);
     }
   }
 }
