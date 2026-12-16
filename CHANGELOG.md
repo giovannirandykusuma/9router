@@ -1,3 +1,8 @@
+# Unreleased
+
+## Fixes
+- **Claude prompt caching**: the conversation-tail cache breakpoint now uses the 1-hour TTL (`{"type":"ephemeral","ttl":"1h"}`) in `prepareClaudeRequest`, `anchorClaudeCache` and the OpenAI→Claude translator, matching the system and last-tool breakpoints, so an agent session that pauses 5–60 minutes still reads its cache. Cost: a 1h cache write is billed at 2x base input (5m: 1.25x); reads are unchanged at 0.1x. At most 3 breakpoints are sent (limit 4) and all share one TTL, so Anthropic's longer-before-shorter ordering rule holds. Other providers are unchanged: OpenAI's `prompt_cache_retention` defaults to `24h` already for non-ZDR orgs, Codex rejects the field, and Gemini has no per-request retention field.
+
 # v0.6.3 (2026-12-15)
 
 ## Features

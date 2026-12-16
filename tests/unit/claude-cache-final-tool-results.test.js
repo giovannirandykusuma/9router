@@ -36,7 +36,7 @@ describe("prepareClaudeRequest: a tool loop's final tool results", () => {
   it("get the 4th breakpoint, after the last assistant turn's", () => {
     const out = prepareClaudeRequest(loop(), "claude");
     expect(markers(out)).toEqual(["system[0]", "tools[1]", "messages[3].1", "messages[4].1"]);
-    expect(out.messages[4].content[1].cache_control).toEqual({ type: "ephemeral" });
+    expect(out.messages[4].content[1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
   });
 
   it("leave a request that ends with a typed message as it was", () => {
@@ -76,5 +76,33 @@ describe("anchorClaudeCache: a passthrough tool loop's final tool results", () =
     body.messages[2].content[0].cache_control = CC;
     const out = anchorClaudeCache(body);
     expect(markers(out).length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("conversation-tail breakpoint uses the 1h ttl (cache-ttl-1h)", () => {
+  const ONE_H = { type: "ephemeral", ttl: "1h" };
+  const collect = (out) => {
+    const all = [];
+    const walk = (blocks) => (blocks || []).forEach((b) => b?.cache_control && all.push(b.cache_control));
+    walk(out.system);
+    walk(out.tools);
+    (out.messages || []).forEach((m) => Array.isArray(m.content) && walk(m.content));
+    return all;
+  };
+
+  it("prepareClaudeRequest: every breakpoint is 1h and at most 4 (Anthropic limit)", () => {
+    const out = prepareClaudeRequest(loop(), "claude");
+    const marks = collect(out);
+    expect(marks.length).toBeLessThanOrEqual(4);
+    for (const m of marks) expect(m).toEqual(ONE_H);
+  });
+
+  it("anchorClaudeCache: client 5m tail marker is replaced by 1h, no 5m left", () => {
+    const body = loop();
+    body.messages[4].content[1].cache_control = { type: "ephemeral" };
+    anchorClaudeCache(body);
+    const marks = collect(body);
+    expect(marks.length).toBeLessThanOrEqual(4);
+    for (const m of marks) expect(m).toEqual(ONE_H);
   });
 });
