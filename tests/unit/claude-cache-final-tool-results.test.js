@@ -238,3 +238,14 @@ describe("deny-list strip (any depth) and over-budget 1h alignment", () => {
     for (const m of marks) expect(m.ttl).toBe("1h");
   });
 });
+
+describe("no node cap in nested strip", () => {
+  it("removes a marker after a 200,000-block sibling list", () => {
+    const filler = Array.from({ length: 200000 }, () => ({ type: "text", text: "x" }));
+    const marked = { type: "text", text: "y", cache_control: { type: "ephemeral" } };
+    const b = loop();
+    b.messages[2].content = [{ type: "tool_result", tool_use_id: "t1", content: [...filler, marked] }];
+    anchorClaudeCache(b);
+    expect(marked.cache_control).toBeUndefined();
+  });
+});

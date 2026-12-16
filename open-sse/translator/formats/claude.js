@@ -431,16 +431,14 @@ function alignAutomaticCacheTtl(body) {
 
 // Client markers anywhere below a top-level message block precede our 1h tail
 // marker; a 5m one there is a 400 (longer TTLs must come first). Deny-list
-// walk (explicit stack, no recursion): delete cache_control on every object
+// walk (explicit stack, no recursion; bodies are finite parsed JSON, no node cap): delete cache_control on every object
 // below each top-level block, EXCEPT inside tool-call .input and any
 // input_schema, which are data that may legitimately hold such a key.
 const TOOL_CALL_BLOCK_TYPES = new Set(["tool_use", "server_tool_use", "mcp_tool_use"]);
-const MAX_STRIP_NODES = 1_000_000;
 function stripNestedCacheControl(messages) {
   if (!Array.isArray(messages)) return;
   const seen = new WeakSet();
   const stack = [];
-  let budget = MAX_STRIP_NODES;
   const pushChildren = (node) => {
     const isCall = !Array.isArray(node) && TOOL_CALL_BLOCK_TYPES.has(node.type);
     for (const key of Object.keys(node)) {
@@ -456,7 +454,7 @@ function stripNestedCacheControl(messages) {
       if (block && typeof block === "object") { seen.add(block); pushChildren(block); }
     }
   }
-  while (stack.length && budget-- > 0) {
+  while (stack.length) {
     const node = stack.pop();
     if (!Array.isArray(node)) delete node.cache_control;
     pushChildren(node);
@@ -497,7 +495,7 @@ function markLastCacheableBlock(msg) {
 // In an agent's tool loop, a request ends with the results of the last
 // assistant turn's tool calls -- after that turn's breakpoint. They go at the
 // full input price, and the next request (which appends to them) writes them
-// into the cache. When the 4-marker budget has room, a 5m breakpoint on that
+// into the cache. When the 4-marker budget has room, a 1h breakpoint on that
 // final user turn caches them now, and the next request reads them.
 function markFinalToolResults(body) {
   const messages = body?.messages;
@@ -510,7 +508,7 @@ function markFinalToolResults(body) {
 }
 
 // Re-anchor cache breakpoints on a Claude passthrough body (same policy as
-// prepareClaudeRequest): last tool + last system block at 1h, last assistant at 5m.
+// prepareClaudeRequest): last tool + last system block at 1h, conversation tail at 1h.
 // The client's own markers point at pre-normalization offsets, so they are dropped.
 // Must run LAST, after every step that can reshape system/tools/messages
 // (normalize, tool dedupe, token savers) — otherwise the anchor drifts off the tail.
