@@ -136,3 +136,26 @@ describe("top-level automatic cache_control is aligned to 1h (no TTL-mismatch 40
     expect("cache_control" in anchorClaudeCache(loop())).toBe(false);
   });
 });
+
+describe("nested tool_result.content[] client markers are stripped", () => {
+  const withNested = () => {
+    const b = loop();
+    b.messages[2].content = [{ type: "tool_result", tool_use_id: "t1", content: [text("file", { cache_control: { type: "ephemeral" } })] }];
+    return b;
+  };
+  const nested = (out) => out.messages[2].content[0].content.some((x) => x.cache_control);
+  it("anchorClaudeCache", () => {
+    const out = anchorClaudeCache(withNested());
+    expect(nested(out)).toBe(false);
+    expect(out.messages[4].content.at(-1).cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+  });
+  it("anchorClaudeCache with client budget already spent", () => {
+    const b = withNested();
+    b.messages[0].content[0].cache_control = { type: "ephemeral" };
+    b.messages[1].content[0].cache_control = { type: "ephemeral" };
+    expect(nested(anchorClaudeCache(b))).toBe(false);
+  });
+  it("prepareClaudeRequest", () => {
+    expect(nested(prepareClaudeRequest(withNested(), "claude"))).toBe(false);
+  });
+});

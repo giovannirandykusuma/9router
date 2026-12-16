@@ -429,6 +429,23 @@ function alignAutomaticCacheTtl(body) {
   if (cc && typeof cc === "object" && !Array.isArray(cc)) body.cache_control = { ...cc, ttl: CACHE_CONTROL_1H.ttl };
 }
 
+// Client markers nested in tool_result.content[] sit before our 1h tail marker;
+// a 5m one there is a 400 (longer TTLs must come first). Strip them, as the
+// top-level block markers are stripped.
+function stripNestedCacheControl(messages) {
+  if (!Array.isArray(messages)) return;
+  for (const msg of messages) {
+    if (!Array.isArray(msg?.content)) continue;
+    for (const block of msg.content) {
+      if (block && Array.isArray(block.content)) {
+        for (const inner of block.content) {
+          if (inner && typeof inner === "object") delete inner.cache_control;
+        }
+      }
+    }
+  }
+}
+
 // Put a 1h breakpoint on the last cache-eligible block of a message.
 // thinking/redacted_thinking blocks do not accept cache_control.
 function markLastCacheableBlock(msg) {
@@ -468,6 +485,7 @@ export function anchorClaudeCache(body) {
   alignAutomaticCacheTtl(body);
   if (Array.isArray(body.messages)) {
     for (const msg of body.messages) normalizeMessageContent(msg);
+    stripNestedCacheControl(body.messages);
   }
   // Invalid markers first, whatever the budget: Anthropic rejects a tool that
   // carries BOTH defer_loading and cache_control (#3567). The re-anchor path
@@ -658,6 +676,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
 
     // Pass 1.5: Fix tool_use/tool_result ordering
     // Each tool_use must have tool_result in the NEXT message (not same message with other content)
+    stripNestedCacheControl(filtered);
     filtered = fixToolUseOrdering(filtered);
     filtered = ensureTrailingUserTurn(filtered, originalLastRole);
 
