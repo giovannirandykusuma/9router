@@ -429,27 +429,53 @@ function alignAutomaticCacheTtl(body) {
   if (cc && typeof cc === "object" && !Array.isArray(cc)) body.cache_control = { ...cc, ttl: CACHE_CONTROL_1H.ttl };
 }
 
-// Client markers nested in tool_result.content[] sit before our 1h tail marker;
-// a 5m one there is a 400 (longer TTLs must come first). Strip them, as the
-// top-level block markers are stripped.
+// Client markers anywhere below a top-level message block precede our 1h tail
+// marker; a 5m one there is a 400 (longer TTLs must come first). Deny-list
+// walk (explicit stack, no recursion): delete cache_control on every object
+// below each top-level block, EXCEPT inside tool-call .input and any
+// input_schema, which are data that may legitimately hold such a key.
+const TOOL_CALL_BLOCK_TYPES = new Set(["tool_use", "server_tool_use", "mcp_tool_use"]);
+const MAX_STRIP_NODES = 1_000_000;
 function stripNestedCacheControl(messages) {
   if (!Array.isArray(messages)) return;
-  // Descend only through content[] and source.content[]; never tool_use.input,
-  // input_schema or other fields (a cache_control key there can be real data).
-  const walk = (block) => {
-    for (const list of [block.content, block.source?.content]) {
-      if (!Array.isArray(list)) continue;
-      for (const inner of list) {
-        if (!inner || typeof inner !== "object") continue;
-        delete inner.cache_control;
-        walk(inner);
-      }
+  const seen = new WeakSet();
+  const stack = [];
+  let budget = MAX_STRIP_NODES;
+  const pushChildren = (node) => {
+    const isCall = !Array.isArray(node) && TOOL_CALL_BLOCK_TYPES.has(node.type);
+    for (const key of Object.keys(node)) {
+      if (key === "cache_control" || key === "input_schema") continue;
+      if (isCall && key === "input") continue;
+      const v = node[key];
+      if (v && typeof v === "object" && !seen.has(v)) { seen.add(v); stack.push(v); }
     }
   };
   for (const msg of messages) {
     if (!Array.isArray(msg?.content)) continue;
     for (const block of msg.content) {
-      if (block && typeof block === "object") walk(block);
+      if (block && typeof block === "object") { seen.add(block); pushChildren(block); }
+    }
+  }
+  while (stack.length && budget-- > 0) {
+    const node = stack.pop();
+    if (!Array.isArray(node)) delete node.cache_control;
+    pushChildren(node);
+  }
+}
+
+// Every remaining client marker goes to 1h so no 5m can follow a 1h.
+function alignAllMarkersTo1h(body) {
+  const fix = (b) => {
+    if (b && typeof b === "object" && b.cache_control && typeof b.cache_control === "object") {
+      b.cache_control = { ...b.cache_control, ttl: CACHE_CONTROL_1H.ttl };
+    }
+  };
+  if (Array.isArray(body.system)) body.system.forEach(fix);
+  if (Array.isArray(body.tools)) body.tools.forEach(fix);
+  if (Array.isArray(body.messages)) {
+    for (const m of body.messages) {
+      if (Array.isArray(m?.content)) m.content.forEach(fix);
+      else fix(m?.content);
     }
   }
 }
@@ -531,6 +557,7 @@ export function anchorClaudeCache(body) {
   // breakpoint — re-anchoring the tail could only exceed 4, so trim instead.
   if (countCacheControlBlocks(body) >= 4) {
     capCacheControlBlocks(body);
+    alignAllMarkersTo1h(body);
     return body;
   }
 

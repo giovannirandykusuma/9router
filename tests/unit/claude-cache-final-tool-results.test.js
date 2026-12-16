@@ -190,3 +190,51 @@ describe("deep nested client markers are stripped (content[] and source.content[
     }
   });
 });
+
+describe("deny-list strip (any depth) and over-budget 1h alignment", () => {
+  const M = { type: "ephemeral" };
+  const mk = (blocks) => { const b = loop(); b.messages[2].content = blocks; return b; };
+  const has = (v) => JSON.stringify(v).includes('"cache_control"');
+  // prepareClaudeRequest may drop unknown block types, so assert no non-1h marker survives anywhere.
+  const no5m = (out) => { const m = []; JSON.stringify(out, (k, v) => { if (k === "cache_control") m.push(v); return v; }); return m.every((x) => x.ttl === "1h"); };
+  const runs = [["anchorClaudeCache", (b) => anchorClaudeCache(b)], ["prepareClaudeRequest", (b) => prepareClaudeRequest(b, "claude")]];
+  for (const [fn, run] of runs) {
+    it(`${fn}: web_fetch_tool_result with object content`, () => {
+      const out = run(mk([{ type: "web_fetch_tool_result", tool_use_id: "t1", content: { type: "web_fetch_result", url: "u", content: { type: "document", cache_control: M, source: { type: "content", content: [text("x", { cache_control: M })] } } } }]));
+      expect(no5m(out)).toBe(true);
+      if (fn === "anchorClaudeCache") expect(has(out.messages[2])).toBe(false);
+    });
+    it(`${fn}: tool_search_tool_result tool_references`, () => {
+      const out = run(mk([{ type: "tool_search_tool_result", tool_use_id: "t1", content: { type: "tool_search_tool_search_result", tool_references: [{ type: "tool_reference", tool_name: "a", cache_control: M }] } }]));
+      expect(no5m(out)).toBe(true);
+      if (fn === "anchorClaudeCache") expect(has(out.messages[2])).toBe(false);
+    });
+    it(`${fn}: 5,000-level deep object does not throw`, () => {
+      let deep = text("x", { cache_control: M });
+      for (let i = 0; i < 5000; i++) deep = { type: "wrap", content: deep };
+      expect(() => run(mk([{ type: "tool_result", tool_use_id: "t1", content: [deep] }]))).not.toThrow();
+    });
+    it(`${fn}: tool_use.input and input_schema cache_control keys untouched`, () => {
+      const b = loop();
+      b.messages[1].content[1].input = { cache_control: { type: "ephemeral" } };
+      b.tools[0].input_schema = { type: "object", properties: { cache_control: { type: "string" } } };
+      const out = run(b);
+      expect(out.messages[1].content.find((x) => x.type === "tool_use").input.cache_control).toEqual({ type: "ephemeral" });
+      expect(out.tools[0].input_schema.properties.cache_control).toEqual({ type: "string" });
+    });
+  }
+  it("anchorClaudeCache over-budget path: every remaining marker is 1h", () => {
+    const b = loop();
+    b.cache_control = M;
+    b.system = [text("s", { cache_control: M })];
+    b.tools = b.tools.map((t) => ({ ...t, cache_control: M }));
+    b.messages[0].content[0].cache_control = M;
+    b.messages[1].content[0].cache_control = M;
+    b.messages[3].content[0].cache_control = M;
+    const out = anchorClaudeCache(b);
+    const marks = [];
+    JSON.stringify(out, (k, v) => { if (k === "cache_control") marks.push(v); return v; });
+    expect(marks.length).toBeGreaterThan(0);
+    for (const m of marks) expect(m.ttl).toBe("1h");
+  });
+});
