@@ -1,3 +1,4 @@
+import { readCatalogJson, serializeCatalogSnapshot } from "open-sse/utils/catalogResponse.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -100,7 +101,7 @@ async function fetchOpencodeLiveModels() {
         opencodeModelsCache = { result: opencodeModelsCache.result, expiresAt: Date.now() + OPENCODE_ERROR_TTL_MS };
         return opencodeModelsCache.result;
       }
-      const data = await res.json();
+      const data = await readCatalogJson(res);
       const raw = Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data : [];
       const KNOWN_FREE = new Set(["big-pickle"]);
       const DEAD = new Set(["deepseek-v4-flash-free"]);
@@ -121,6 +122,7 @@ async function fetchOpencodeLiveModels() {
           return { id, name: m.name || id, capabilities: Object.keys(caps).length ? caps : undefined };
         });
       const result = models.length ? { models } : null;
+      serializeCatalogSnapshot(result);
       opencodeModelsCache = { result, expiresAt: Date.now() + OPENCODE_CACHE_TTL_MS };
       return result;
     } catch {
@@ -333,28 +335,29 @@ async function fetchCompatibleModelIds(connection) {
   }
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
     const response = await fetch(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
-      signal: controller.signal,
+      signal: AbortSignal.timeout(5000),
     });
-    clearTimeout(timeoutId);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return [];
+    }
 
-    if (!response.ok) return [];
-
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     const rawModels = parseOpenAIStyleModels(data);
 
-    return Array.from(
+    const ids = Array.from(
       new Set(
         rawModels
           .map((model) => model?.id || model?.name || model?.model)
           .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "")
       )
     );
+    serializeCatalogSnapshot(ids);
+    return ids;
   } catch {
     return [];
   }

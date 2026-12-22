@@ -1,4 +1,4 @@
-import { readCatalogJson, CatalogResponseTooLarge } from "../utils/catalogResponse.js";
+import { readCatalogJson, serializeCatalogSnapshot, CatalogResponseTooLarge } from "../utils/catalogResponse.js";
 import { createHash } from "node:crypto";
 import minimaxProvider from "../providers/registry/minimax.js";
 
@@ -40,11 +40,12 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, forceR
         "anthropic-version": "2023-06-01",
       }, fetchImpl),
     ]);
-    if (openai === OVERSIZED || anthropic === OVERSIZED) {
+    const rejectRefresh = () => {
       if (previous) cache.set(fingerprint, previous);
       else cache.delete(fingerprint);
       return null;
-    }
+    };
+    if (openai === OVERSIZED || anthropic === OVERSIZED) return rejectRefresh();
     const lists = {
       openai: openai ?? previous?.lists?.openai,
       anthropic: anthropic ?? previous?.lists?.anthropic,
@@ -62,6 +63,12 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, forceR
       byId.set(id, { ...existing, id, name: name === id ? existing?.name || id : name });
     }
     const result = names.size ? { models: [...byId.values()] } : null;
+    try {
+      serializeCatalogSnapshot(result);
+    } catch (error) {
+      if (!(error instanceof CatalogResponseTooLarge)) throw error;
+      return rejectRefresh();
+    }
     cache.set(fingerprint, {
       result,
       lists,

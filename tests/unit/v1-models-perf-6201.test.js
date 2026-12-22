@@ -121,6 +121,26 @@ describe("issue #6201: /v1/models hot-path and opencode caching", () => {
     }
   });
 
+  it("keeps the last OpenCode live list when the next normalized list is oversized", async () => {
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(t0);
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => Response.json({ models: [{ id: "known-free" }] }))
+      .mockImplementationOnce(async () => Response.json({ models: [{ id: "x".repeat(600_000) + "-free" }] }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      expect((await buildModelsList(["llm"])).some(model => model.id.endsWith("/known-free"))).toBe(true);
+      now.mockReturnValue(t0 + 6 * 60_000);
+      const result = await buildModelsList(["llm"]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(result.some(model => model.id.endsWith("/known-free"))).toBe(true);
+      expect(result.every(model => model.id.length < 1024)).toBe(true);
+    } finally {
+      now.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("skips opencode live fetch and models when disabled with wildcard '*'", async () => {
     disabledDb.getDisabledModels.mockResolvedValue({ opencode: ["*"] });
     const fetchMock = vi.fn(async () => {

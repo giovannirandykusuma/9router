@@ -122,3 +122,30 @@ describe("antigravity thought signatures are scoped to the full turn", () => {
     expect(functionCallSignatures(request)).toEqual(["signed-cold"]);
   });
 });
+
+
+it("charges both wire copies of a SQLite-restored signed tool ID", async () => {
+  const input = { messages: [{ role: "user", content: "find files" }] };
+  const scope = { owner: "signed-id-budget", capture: true, replay: true, policy: { adapter: "chat" } };
+  prepareSignedTurns(input, scope);
+  const call = { id: "call_1", type: "function", function: { name: "ls", arguments: "{}" } };
+  const msg = { role: "assistant", tool_calls: [call] };
+  const capture = async size => {
+    const stored = { ...msg, tool_calls: [{ ...call, id: `${call.id}__thought__${"a".repeat(size)}` }] };
+    const response = Response.json({ choices: [{ message: stored, finish_reason: "tool_calls" }] });
+    await captureSignedTurns(response, scope).text();
+  };
+  const replay = () => {
+    const body = { messages: [...input.messages, msg, { role: "tool", tool_call_id: call.id, content: "ok" }] };
+    const originalBytes = Buffer.byteLength(JSON.stringify(body));
+    prepareSignedTurns(body, { ...scope });
+    expect(Buffer.byteLength(JSON.stringify(body)) - originalBytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(body.messages[1].tool_calls[0].id).toBe(body.messages[2].tool_call_id);
+    return body.messages[2].tool_call_id;
+  };
+  await capture(10);
+  expect(replay()).toBe(`${call.id}__thought__${"a".repeat(10)}`);
+  await capture(700_000);
+  expect(db.get("SELECT MAX(sizeBytes) AS size FROM thinkingCache WHERE kind = 'signed-turn'").size).toBeGreaterThan(700_000);
+  expect(replay()).toBe(call.id);
+});

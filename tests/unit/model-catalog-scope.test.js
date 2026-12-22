@@ -207,4 +207,31 @@ describe("catalog schema", () => {
     }
     expect(sent[0]["if-none-match"]).toBe('W/"new"');
   });
+
+  it.each(["decoded", "normalized"])("keeps both snapshots when models.dev exceeds the %s limit", async kind => {
+    const rawFile = path.join(dataDir, "model-catalog-raw.json");
+    const before = [catalogFile, rawFile].map(file => fs.readFileSync(file, "utf8"));
+    let canceled = false;
+    const oversized = JSON.stringify(kind === "decoded"
+      ? { x: { ignored: "x".repeat(2 * 1024 * 1024) } }
+      : { x: { models: { ["m".repeat(600_000)]: { modalities: { input: ["image"] }, cost: { input: 1, output: 2 } } } } });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(oversized));
+        if (kind === "normalized") controller.close();
+        else controller.enqueue(new Uint8Array());
+      },
+      pull(controller) { controller.close(); },
+      cancel() { canceled = true; },
+    }), { headers: { etag: '"rejected"' } });
+    try {
+      expect(await syncModelCatalog()).toBeNull();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    if (kind === "decoded") expect(canceled).toBe(true);
+    expect([catalogFile, rawFile].map(file => fs.readFileSync(file, "utf8"))).toEqual(before);
+  });
+
 });

@@ -1,4 +1,4 @@
-import { readCatalogJson, createCatalogBudget } from "open-sse/utils/catalogResponse.js";
+import { readCatalogJson, createCatalogBudget, serializeCatalogSnapshot, CatalogResponseTooLarge } from "open-sse/utils/catalogResponse.js";
 import { REGISTRY_MODEL_ENDPOINTS } from "@/shared/utils/selectableModels";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { FILTERS } from "@/app/api/providers/suggested-models/filters.js";
@@ -704,5 +704,12 @@ export async function discoverConnectionModels(conn) {
   const spend = createCatalogBudget();
   const models = spend(result.metadata) && spend(result.routable) && normalizeCatalog(conn.provider, result.models || [], spend);
   if (!models) return { error: "Normalized catalog exceeds the byte limit", status: 502 };
-  return { models, warning: result.warning, routable: result.routable, metadata: result.metadata };
+  const snapshot = { models, routable: result.routable, metadata: result.metadata };
+  try {
+    serializeCatalogSnapshot(snapshot);
+  } catch (error) {
+    if (!(error instanceof CatalogResponseTooLarge)) throw error;
+    return { error: error.message, status: 502 };
+  }
+  return { ...snapshot, warning: result.warning };
 }

@@ -1,3 +1,4 @@
+import { readCatalogJson, serializeCatalogSnapshot } from "open-sse/utils/catalogResponse.js";
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
@@ -29,6 +30,7 @@ async function listModels({ params }, forceRefresh) {
       const url = `${baseUrl.replace(/\/$/, "")}/models`;
       const response = await fetch(url, {
         method: "GET",
+        signal: AbortSignal.timeout(15_000),
         headers: {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${connection.apiKey}`,
@@ -36,22 +38,18 @@ async function listModels({ params }, forceRefresh) {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.log(`Error fetching models from ${connection.provider}:`, errorText);
+        void response.body?.cancel().catch(() => {});
         return NextResponse.json(
           { error: `Failed to fetch models: ${response.status}` },
           { status: response.status }
         );
       }
 
-      const data = await response.json();
-      const models = data.data || data.models || [];
-
-      return NextResponse.json({
-        provider: connection.provider,
-        connectionId: connection.id,
-        models: withModelCapabilities(connection.provider, models)
-      });
+      const data = await readCatalogJson(response);
+      const models = withModelCapabilities(connection.provider, data.data || data.models || []);
+      const snapshot = { provider: connection.provider, connectionId: connection.id, models };
+      serializeCatalogSnapshot(snapshot);
+      return NextResponse.json(snapshot);
     }
 
     if (isAnthropicCompatibleProvider(connection.provider)) {
@@ -68,6 +66,7 @@ async function listModels({ params }, forceRefresh) {
       const url = `${baseUrl}/models`;
       const response = await fetch(url, {
         method: "GET",
+        signal: AbortSignal.timeout(15_000),
         headers: {
           "Content-Type": "application/json",
           "x-api-key": connection.apiKey,
@@ -77,22 +76,18 @@ async function listModels({ params }, forceRefresh) {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.log(`Error fetching models from ${connection.provider}:`, errorText);
+        void response.body?.cancel().catch(() => {});
         return NextResponse.json(
           { error: `Failed to fetch models: ${response.status}` },
           { status: response.status }
         );
       }
 
-      const data = await response.json();
-      const models = data.data || data.models || [];
-
-      return NextResponse.json({
-        provider: connection.provider,
-        connectionId: connection.id,
-        models: withModelCapabilities(connection.provider, models)
-      });
+      const data = await readCatalogJson(response);
+      const models = withModelCapabilities(connection.provider, data.data || data.models || []);
+      const snapshot = { provider: connection.provider, connectionId: connection.id, models };
+      serializeCatalogSnapshot(snapshot);
+      return NextResponse.json(snapshot);
     }
 
     // Claude discovery must use the explicitly selected account and auth type.

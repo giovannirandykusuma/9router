@@ -1,4 +1,4 @@
-import { readCatalogJson } from "../utils/catalogResponse.js";
+import { fitsCatalogSnapshot, readCatalogJson } from "../utils/catalogResponse.js";
 /**
  * GitHub Copilot model catalog fetcher.
  *
@@ -145,7 +145,7 @@ export async function resolveCopilotModels(credentials, options = {}) {
   }
 
   const models = expandCatalog(raw);
-  if (!models.length) return null;
+  if (!models.length || !fitsCatalogSnapshot({ models })) return null;
 
   catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
   return { models };

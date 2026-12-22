@@ -1,3 +1,4 @@
+import { readCatalogJson, serializeCatalogSnapshot } from "open-sse/utils/catalogResponse.js";
 // Daily refresh of model capabilities and list prices from models.dev.
 //
 // Downloads the catalog, keeps only what differs from the hand-written tables,
@@ -254,16 +255,15 @@ export async function syncModelCatalog() {
     } else if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     } else {
-      // ~23ms to parse, once a day, on a server that is otherwise idle at this
-      // point — not worth a worker thread.
-      const catalog = await response.json();
+      const catalog = await readCatalogJson(response);
       const etag = response.headers.get("etag") || null;
       const entries = await collectEntries();
       const { models, providers, prices } = build(catalog, entries);
-      const serialized = JSON.stringify({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices });
+      const serialized = serializeCatalogSnapshot({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices });
+      const raw = serializeCatalogSnapshot(slim(catalog));
 
       writeAtomic(CATALOG_FILE, serialized);
-      writeAtomic(CATALOG_RAW_FILE, JSON.stringify(slim(catalog)));
+      writeAtomic(CATALOG_RAW_FILE, raw);
 
       state.etag = etag;
       state.fileVersion = CATALOG_VERSION;
@@ -349,6 +349,7 @@ async function refreshProvider(provider) {
   const entry = { provider, models: result.models, syncedAt: Date.now() };
   if (result.routable) entry.routable = result.routable;
   if (result.metadata) entry.metadata = result.metadata;
+  serializeCatalogSnapshot(entry);
   try {
     if (!await saveProviderCatalog(conn, entry)) return { models: [], unavailable: true, warning: "Connection changed." };
   } catch (error) {

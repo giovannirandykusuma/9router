@@ -385,8 +385,8 @@ function applyChat(msg, { fields, calls, blocks }, policy) {
 // cached data, not client-supplied history; skip a turn if it would not fit.
 export function createReplayBudget() {
   let remaining = THINKING_LIMITS.restoredRequestBytes;
-  return (payload) => {
-    const bytes = Buffer.byteLength(JSON.stringify(payload));
+  return (payload, extraBytes = 0) => {
+    const bytes = Buffer.byteLength(JSON.stringify(payload)) + extraBytes;
     if (bytes > remaining) return false;
     remaining -= bytes;
     return true;
@@ -436,7 +436,12 @@ export function prepareSignedTurns(body, scope) {
     }
     if (scope.policy.textOnly && (!target.tools?.length || target.thinking?.type === "disabled")) return clean;
     const restored = applyChat(clean, saved, scope.policy);
-    if (restored === clean || !spend(saved)) return clean;
+    // The saved payload already accounts for one suffix. Reserve another copy
+    // for its matching tool reply, plus the delimiter on each wire ID.
+    const toolReplyBytes = saved.calls.reduce((total, call) => call.suffix
+      ? total + Buffer.byteLength(JSON.stringify(call.suffix)) - 2 + 2 * SIGNED_ID_DELIMITER.length
+      : total, 0);
+    if (restored === clean || !spend(saved, toolReplyBytes)) return clean;
     restored.tool_calls?.forEach((call, i) => {
       if (call.id !== clean.tool_calls[i].id) signedIds.set(clean.tool_calls[i].id, call.id);
     });

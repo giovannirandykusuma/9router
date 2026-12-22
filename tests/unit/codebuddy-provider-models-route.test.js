@@ -2,13 +2,11 @@ import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({ connection: null }));
-vi.mock("@/lib/localDb", () => ({
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
   getProviderConnections: async () => [db.connection],
-  getCombos: async () => [],
-  getCustomModels: async () => [],
-  getModelAliases: async () => ({}),
+  readProviderCatalogs: async () => new Map(),
+  saveProviderCatalog: async () => true,
 }));
-vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/models", () => ({
   getProviderConnectionById: async (id) => (id === db.connection?.id ? db.connection : null),
 }));
@@ -83,13 +81,12 @@ describe("CodeBuddy dashboard live catalog", () => {
     expect(data.warning).toMatch(/CodeBuddy returned no models/i);
   });
 
-  it("registers both CodeBuddy providers in the shared and provider-page live catalog lists", () => {
+  it("uses the shared live catalog policy for both CodeBuddy providers in the provider page", () => {
     expect(LIVE_CATALOG_PROVIDERS).toEqual(expect.arrayContaining(["codebuddy-cn", "codebuddy-intl"]));
     const pageSource = fs.readFileSync(
       new URL("../../src/app/(dashboard)/dashboard/providers/[id]/page.js", import.meta.url),
       "utf-8"
     );
-    expect(pageSource).toContain('"codebuddy-cn"');
-    expect(pageSource).toContain('"codebuddy-intl"');
+    expect(pageSource).toContain("supportsLiveCatalog(conn)");
   });
 });

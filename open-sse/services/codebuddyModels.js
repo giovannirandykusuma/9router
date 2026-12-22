@@ -1,4 +1,4 @@
-import { readCatalogJson, fitsCatalogSnapshot } from "../utils/catalogResponse.js";
+import { readCatalogJson, serializeCatalogSnapshot } from "../utils/catalogResponse.js";
 // Live model metadata for CodeBuddy CN/intl.
 //
 // The gateway's /v3/config payload is the authoritative catalog: it publishes
@@ -241,7 +241,7 @@ export async function resolveCodeBuddyModels(conn, provider, options = {}) {
       models.push({ id: legacy.id, name: legacy.name });
     }
     const result = { models, metadata: entries };
-    if (!fitsCatalogSnapshot(result)) return null;
+    serializeCatalogSnapshot(result);
     restoreCodeBuddyCatalog(providerId, entries);
     rememberAccount(cacheKey, result);
     return result;

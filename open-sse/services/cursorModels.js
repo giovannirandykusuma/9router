@@ -1,4 +1,4 @@
-import { MAX_CATALOG_RESPONSE_BYTES } from "../utils/catalogResponse.js";
+import { fitsCatalogSnapshot, CatalogResponseTooLarge, MAX_CATALOG_RESPONSE_BYTES } from "../utils/catalogResponse.js";
 /**
  * Cursor live model catalog fetcher.
  *
@@ -125,12 +125,18 @@ function http2PostProto(url, headers, body, signal, timeoutMs) {
       ...headers,
     });
 
-    req.on("response", (hdrs) => { responseHeaders = hdrs; });
+    const rejectOversized = () => {
+      req.close();
+      finish(reject)(new CatalogResponseTooLarge("Cursor catalog exceeds the byte limit"));
+    };
+    req.on("response", (hdrs) => {
+      responseHeaders = hdrs;
+      if (Number(hdrs["content-length"]) > MAX_CATALOG_RESPONSE_BYTES) rejectOversized();
+    });
     req.on("data", (chunk) => {
       bytes += chunk.length;
       if (bytes > MAX_CATALOG_RESPONSE_BYTES) {
-        req.close();
-        finish(reject)(new RangeError("Cursor catalog exceeds the byte limit"));
+        rejectOversized();
         return;
       }
       chunks.push(chunk);
@@ -260,7 +266,7 @@ export async function resolveCursorModels(credentials, options = {}) {
 
   try {
     const models = await fetchCursorCatalog(credentials, options.signal);
-    if (!models?.length) return null;
+    if (!models?.length || !fitsCatalogSnapshot({ models })) return null;
     catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
     return { models };
   } catch (error) {

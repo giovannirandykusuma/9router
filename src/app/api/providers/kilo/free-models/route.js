@@ -1,3 +1,4 @@
+import { readCatalogJson, serializeCatalogSnapshot } from "open-sse/utils/catalogResponse.js";
 import { NextResponse } from "next/server";
 
 const KILO_MODELS_URL = "https://api.kilo.ai/api/gateway/models";
@@ -25,7 +26,7 @@ export async function GET() {
       throw new Error(`Kilo API returned ${res.status}`);
     }
 
-    const json = await res.json();
+    const json = await readCatalogJson(res);
     const allModels = json.data || [];
 
     const freeModels = allModels
@@ -37,6 +38,7 @@ export async function GET() {
         context_length: m.context_length || 0,
       }));
 
+    serializeCatalogSnapshot(freeModels);
     cachedModels = freeModels;
     cacheTimestamp = now;
 

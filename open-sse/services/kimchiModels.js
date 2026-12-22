@@ -1,4 +1,4 @@
-import { readCatalogJson } from "../utils/catalogResponse.js";
+import { fitsCatalogSnapshot, readCatalogJson } from "../utils/catalogResponse.js";
 import { createHash } from "crypto";
 
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
@@ -159,7 +159,7 @@ export async function resolveKimchiModels(credentials, options = {}) {
   }
 
   const models = rawModels.map(normalizeKimchiModel).filter(Boolean);
-  if (models.length === 0) return null;
+  if (models.length === 0 || !fitsCatalogSnapshot({ models, rawModels })) return null;
 
   rememberModels(models);
   const entry = {

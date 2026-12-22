@@ -1,4 +1,4 @@
-import { readCatalogJson, readCatalogText } from "../utils/catalogResponse.js";
+import { fitsCatalogSnapshot, readCatalogJson, readCatalogText } from "../utils/catalogResponse.js";
 /**
  * Kiro model catalog fetcher.
  *
@@ -299,6 +299,7 @@ export async function resolveKiroModels(credentials, options = {}) {
     }
   }
 
+  if (!fitsCatalogSnapshot({ models: expanded, rawModels: raw })) return null;
   catalogCache.set(key, {
     expiresAt: now + CACHE_TTL_MS,
     models: expanded,

@@ -1,4 +1,4 @@
-import { readCatalogJson } from "../utils/catalogResponse.js";
+import { readCatalogJson, readCatalogText } from "../utils/catalogResponse.js";
 import {
   GROK_CLI_BASE_URL,
   GROK_CLI_CLIENT_IDENTIFIER,
@@ -111,7 +111,7 @@ export async function resolveGrokCliModels(credentials, options = {}) {
     }
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => "");
+      const detail = await readCatalogText(response).catch(() => "");
       return {
         models: [],
         warning: `Grok CLI model discovery failed (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,

@@ -1,3 +1,4 @@
+import { readCatalogJson } from "open-sse/utils/catalogResponse.js";
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/lib/localDb";
 import { getProviderModels, PROVIDER_ID_TO_ALIAS } from "open-sse/config/providerModels.js";
@@ -29,9 +30,9 @@ export async function POST(request, { params }) {
     // Compatible providers: fetch live model list
     if (isCompatible && models.length === 0) {
       try {
-        const modelsRes = await fetch(`${baseUrl}/api/providers/${id}/models`);
+        const modelsRes = await fetch(`${baseUrl}/api/providers/${id}/models`, { signal: AbortSignal.timeout(15_000) });
         if (modelsRes.ok) {
-          const data = await modelsRes.json();
+          const data = await readCatalogJson(modelsRes);
           models = (data.models || []).map((m) => ({ id: m.id || m.name, name: m.name || m.id }));
         }
       } catch { /* fallback to empty */ }

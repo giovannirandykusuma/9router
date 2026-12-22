@@ -118,3 +118,19 @@ describe("kiro catalog fetch TokenType (#6000)", () => {
     expect(init.headers.TokenType).toBe("EXTERNAL_IDP");
   });
 });
+
+it("does not cache a normalized variant list that outgrows the catalog budget", async () => {
+  const credentials = { accessToken: "catalog-limit-key", providerSpecificData: { authMethod: "api_key" } };
+  const firstPayload = { models: [{ modelId: "claude-opus-5", modelName: "Known" }] };
+  const fetch = vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => Response.json(firstPayload))
+    .mockImplementationOnce(async () => Response.json({ models: [{ modelId: "claude-opus-5", description: "x".repeat(600_000) }] }));
+  try {
+    expect((await resolveKiroModels(credentials)).rawModels).toEqual(firstPayload.models);
+    expect(await resolveKiroModels(credentials, { forceRefresh: true })).toBeNull();
+    expect((await resolveKiroModels(credentials)).rawModels).toEqual(firstPayload.models);
+  } finally {
+    fetch.mockRestore();
+    clearKiroModelCache();
+  }
+});

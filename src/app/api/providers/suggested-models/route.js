@@ -1,3 +1,4 @@
+import { readCatalogJson, serializeCatalogSnapshot } from "open-sse/utils/catalogResponse.js";
 import { NextResponse } from "next/server";
 import { FILTERS } from "./filters.js";
 
@@ -22,11 +23,12 @@ export async function GET(request) {
     if (!res.ok) {
       return NextResponse.json({ data: [] });
     }
-    const json = await res.json();
+    const json = await readCatalogJson(res);
     const raw = json.data ?? json.models ?? json;
     // Object-shaped catalogs (minimax-code's {providers:[…]}) ride in as a
     // single-element array so every filter keeps an array input contract.
     const data = filter(Array.isArray(raw) ? raw : typeof raw === "object" && raw !== null ? [raw] : []);
+    serializeCatalogSnapshot({ data });
     return NextResponse.json({ data });
   } catch {
     return NextResponse.json({ data: [] });

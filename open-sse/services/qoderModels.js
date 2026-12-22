@@ -1,4 +1,4 @@
-import { readCatalogJson } from "../utils/catalogResponse.js";
+import { fitsCatalogSnapshot, readCatalogJson } from "../utils/catalogResponse.js";
 /**
  * Qoder model catalog fetcher.
  *
@@ -333,7 +333,7 @@ export async function resolveQoderModels(credentials, options = {}) {
 
   const fetchPromise = (async () => {
     const fetched = await fetchQoderCatalogRaw(resolved, options.signal, options.proxyOptions, region);
-    if (!fetched) return null;
+    if (!fetched || !fitsCatalogSnapshot({ models: fetched.models, rawConfigs: [...fetched.rawConfigs.values()] })) return null;
     const entry = {
       expiresAt: Date.now() + CACHE_TTL_MS,
       models: fetched.models,
