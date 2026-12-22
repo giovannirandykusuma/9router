@@ -87,6 +87,19 @@ describe("Codex invalid encrypted-content recovery", () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).input[0]).toEqual({ type: "reasoning", content });
   });
 
+  it("does not retry on an oversized replay diagnostic or consume the original response", async () => {
+    const response = encryptedError("x".repeat(64 * 1024));
+    fetchMock.mockResolvedValueOnce(response).mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const body = requestBody();
+
+    const result = await new CodexExecutor().execute({ model: body.model, body, stream: true, credentials });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.response).toBe(response);
+    expect(result.response.bodyUsed).toBe(false);
+    await result.response.body.cancel();
+  });
+
   it("retries once on the same account after removing only unusable reasoning ciphertext", async () => {
     fetchMock
       .mockResolvedValueOnce(encryptedError())

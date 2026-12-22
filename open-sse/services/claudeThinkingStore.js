@@ -4,8 +4,10 @@ import {
 } from "./thoughtSignatureStore.js";
 import { readThinking, writeThinking } from "../../src/lib/db/repos/thinkingRepo.js";
 import { CLAUDE_BLOCK, CLAUDE_DELTA, CLAUDE_EVENT, CLAUDE_STOP, CLAUDE_SIGNATURE_FIELDS, ROLE } from "../translator/schema/index.js";
+import { CatalogResponseTooLarge, readCatalogText } from "../utils/catalogResponse.js";
 
 const TURN = "claude-turn";
+const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
 const SIGNATURE = CLAUDE_SIGNATURE_FIELDS.get(CLAUDE_BLOCK.THINKING);
 
 // Anthropic echoes the dated snapshot while the request may carry the alias, a "(level)"
@@ -175,7 +177,13 @@ const THINKING_REJECTED_RE = [
 // Retry only after an explicit rejection of a block from this exact turn.
 export async function buildThinkingRecoveryBody(response, body, binding) {
   if (!binding || !bindingKey(binding) || !Array.isArray(body?.messages)) return null;
-  const errorText = await response.clone().text();
+  let errorText;
+  try {
+    errorText = await readCatalogText(response.clone(), MAX_DIAGNOSTIC_BYTES);
+  } catch (error) {
+    if (error instanceof CatalogResponseTooLarge) return null;
+    throw error;
+  }
   if (!THINKING_REJECTED_RE.some(re => re.test(errorText))) return null;
   const rejectedIndex = /messages\.(\d+)\.content/.exec(errorText)?.[1];
   const changes = [];

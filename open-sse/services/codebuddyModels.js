@@ -23,6 +23,7 @@ import codebuddyIntl from "../providers/registry/codebuddy-intl.js";
 const TTL_MS = 10 * 60 * 1000;
 const MAX_ACCOUNTS = 128;
 const REQUEST_TIMEOUT_MS = 8000;
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 const GLOBAL_STORE_KEY = "__9rCodeBuddyLiveMetadata";
 
 const PROVIDER_CONFIG = {
@@ -80,7 +81,7 @@ async function refreshAccessToken(providerId, refreshToken, fetchImpl) {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) return null;
-    const payload = await response.json();
+    const payload = await readCatalogJson(response, MAX_TOKEN_RESPONSE_BYTES);
     if (payload?.code !== 0 || !payload?.data?.accessToken) return null;
     return {
       accessToken: payload.data.accessToken,

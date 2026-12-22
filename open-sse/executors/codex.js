@@ -16,6 +16,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 import { errorResponse } from "../utils/error.js";
+import { readCatalogJson } from "../utils/catalogResponse.js";
 import { RESPONSES_ITEM } from "../translator/schema/index.js";
 import { captureReasoning, prepareReasoningInput, reasoningScope, rejectReasoningInput } from "../services/codexThinkingStore.js";
 
@@ -23,6 +24,7 @@ const REASONING_SCOPE = Symbol("codexReasoningScope");
 const ENCRYPTED_REASONING = "reasoning.encrypted_content";
 const INVALID_REASONING = "invalid_encrypted_content";
 const MAX_DIAGNOSTIC_CHARS = 2000;
+const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
 
 function rejectedReasoning(error) {
   if (error?.code === INVALID_REASONING) return true;
@@ -32,7 +34,7 @@ function rejectedReasoning(error) {
 
 async function rejectedHttpReasoning(response) {
   try {
-    const payload = await response.clone().json();
+    const payload = await readCatalogJson(response.clone(), MAX_DIAGNOSTIC_BYTES);
     return rejectedReasoning(payload?.error || payload);
   } catch {
     return false;

@@ -260,6 +260,21 @@ describe("CodeBuddy live product-config metadata", () => {
     }));
   });
 
+  it("does not retry catalog discovery after an oversized token refresh response", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("unauthorized", { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: 0, data: { accessToken: "token-2" }, padding: "x".repeat(64 * 1024),
+      })))
+      .mockResolvedValueOnce(productConfigResponse());
+    const onCredentialsRefreshed = vi.fn();
+
+    await resolveCodeBuddyModels(conn, "codebuddy-cn", { fetchImpl, onCredentialsRefreshed });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(onCredentialsRefreshed).not.toHaveBeenCalled();
+  });
+
   it("keeps using the static snapshot when the live catalog request fails", async () => {
     const fetchImpl = vi.fn(async () => ({ ok: false, status: 500, text: async () => "down" }));
     const result = await resolveCodeBuddyModels(conn, "codebuddy-cn", { fetchImpl });

@@ -209,6 +209,15 @@ describe("buildThinkingRecoveryBody", () => {
     expect(getClaudeThinkingStoreSize()).toBe(0);
   });
 
+  it("leaves restored blocks cached when the rejection body is oversized", async () => {
+    storeClaudeThinking({ content: turn(), ...BINDING });
+    const response = rejection("Invalid signature in thinking block: " + "x".repeat(64 * 1024));
+    expect(await buildThinkingRecoveryBody(response, body(), BINDING)).toBeNull();
+    expect(getClaudeThinkingStoreSize()).toBe(1);
+    expect(response.bodyUsed).toBe(false);
+    await response.body.cancel();
+  });
+
   it("ignores other 400s and blocks the store did not restore", async () => {
     storeClaudeThinking({ content: turn(), ...BINDING });
     expect(await buildThinkingRecoveryBody(rejection("max_tokens: too large"), body(), BINDING)).toBeNull();

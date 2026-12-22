@@ -98,6 +98,24 @@ describe("Kiro client identity (#5613)", () => {
     for (const [, init] of proxyFetchMock.mock.calls) expectCurrentIdentity(init.headers);
   });
 
+  it.each(["listAvailableApiKeyModels", "listAvailableModels"])("bounds Kiro %s responses", async (method) => {
+    const service = new KiroService();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const args = method === "listAvailableApiKeyModels" ? ["test-api-key"] : ["test-token", "test-profile"];
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      models: [{ modelId: "auto" }], padding: "x".repeat(2 * 1024 * 1024),
+    })));
+    await expect(service[method](...args)).rejects.toThrow("exceeds the byte limit");
+  });
+
+  it("does not read an oversized Kiro API-key error body", async () => {
+    const response = new Response("x".repeat(64 * 1024 + 1), { status: 400 });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    await expect(new KiroService().listAvailableApiKeyModels("test-api-key")).rejects.toThrow("exceeds the byte limit");
+  });
+
   it("sends the identity on API-key validation, profile and model discovery", async () => {
     const fetchMock = vi.fn().mockResolvedValue(okJson({
       models: [{ modelId: "auto" }],

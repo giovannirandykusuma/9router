@@ -1,5 +1,6 @@
 import { KIRO_CONFIG, assertValidAwsRegion } from "../constants/oauth.js";
 import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
+import { readCatalogJson, readCatalogText } from "open-sse/utils/catalogResponse.js";
 
 /**
  * Kiro OAuth Service
@@ -10,6 +11,7 @@ import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
  * 4. Import Token (Manual refresh token paste)
  */
 
+const MAX_MODEL_ERROR_BYTES = 64 * 1024;
 const KIRO_AUTH_SERVICE = "https://prod.us-east-1.auth.desktop.kiro.dev";
 
 export class KiroService {
@@ -313,11 +315,11 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
+      const error = await readCatalogText(response, MAX_MODEL_ERROR_BYTES);
       throw new Error(`Failed to list API-key models: ${error}`);
     }
 
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     const models = Array.isArray(data?.models) ? data.models : [];
     if (models.length === 0) {
       throw new Error("API key returned no available models");
@@ -373,11 +375,11 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
+      const error = await readCatalogText(response, MAX_MODEL_ERROR_BYTES);
       throw new Error(`Failed to list models: ${error}`);
     }
 
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     return (data.models || []).map(m => ({
       id: m.modelId,
       name: m.modelName || m.modelId,

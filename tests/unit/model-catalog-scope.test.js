@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -208,13 +208,33 @@ describe("catalog schema", () => {
     expect(sent[0]["if-none-match"]).toBe('W/"new"');
   });
 
+  it("refreshes both snapshots from an ordinary-sized models.dev feed", async () => {
+    const models = Object.fromEntries(Array.from({ length: 22_000 }, (_, i) => [
+      `sample-model-${i}`, { limit: { context: 128000, output: 16000 }, description: "x".repeat(300) },
+    ]));
+    const body = JSON.stringify({ ...upstream, example: { models } });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(2 * 1024 * 1024);
+    expect(Buffer.byteLength(body)).toBeLessThan(16 * 1024 * 1024);
+    vi.stubGlobal("fetch", async () => new Response(body, { headers: { etag: '"large-feed"' } }));
+    try {
+      expect(await syncModelCatalog()).toMatchObject({ status: "updated", etag: '"large-feed"' });
+      const written = JSON.parse(fs.readFileSync(catalogFile, "utf8"));
+      expect(written.models["glm:glm-4.6v"]).toEqual({ vision: true });
+      const raw = fs.readFileSync(path.join(dataDir, "model-catalog-raw.json"), "utf8");
+      expect(Buffer.byteLength(raw)).toBeGreaterThan(1024 * 1024);
+      expect(JSON.parse(raw).example["sample-model-21999"]).toEqual({ i: [], c: 128000, o: 16000 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["decoded", "normalized"])("keeps both snapshots when models.dev exceeds the %s limit", async kind => {
     const rawFile = path.join(dataDir, "model-catalog-raw.json");
     const before = [catalogFile, rawFile].map(file => fs.readFileSync(file, "utf8"));
     let canceled = false;
     const oversized = JSON.stringify(kind === "decoded"
-      ? { x: { ignored: "x".repeat(2 * 1024 * 1024) } }
-      : { x: { models: { ["m".repeat(600_000)]: { modalities: { input: ["image"] }, cost: { input: 1, output: 2 } } } } });
+      ? { x: { ignored: "x".repeat(16 * 1024 * 1024) } }
+      : { x: { models: { ["m".repeat(9 * 1024 * 1024)]: { modalities: { input: ["image"] }, cost: { input: 1, output: 2 } } } } });
     const realFetch = globalThis.fetch;
     globalThis.fetch = async () => new Response(new ReadableStream({
       start(controller) {
@@ -225,9 +245,12 @@ describe("catalog schema", () => {
       pull(controller) { controller.close(); },
       cancel() { canceled = true; },
     }), { headers: { etag: '"rejected"' } });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       expect(await syncModelCatalog()).toBeNull();
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`sync failed: ${kind} .*byte limit`, "i")));
     } finally {
+      log.mockRestore();
       globalThis.fetch = realFetch;
     }
     if (kind === "decoded") expect(canceled).toBe(true);

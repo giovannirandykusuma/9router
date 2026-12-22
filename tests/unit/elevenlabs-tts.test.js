@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { handleTtsCore, fetchElevenLabsModels } from "../../open-sse/handlers/ttsCore.js";
+import { handleTtsCore, fetchElevenLabsModels, fetchElevenLabsVoices } from "../../open-sse/handlers/ttsCore.js";
 import { buildTtsProviderModels } from "../../open-sse/config/ttsModels.js";
 import { PROVIDER_MODELS } from "../../open-sse/config/providerModels.js";
 
@@ -151,6 +151,14 @@ describe("ElevenLabs live model list", () => {
 
     await fetchElevenLabsModels("live-key-1");
     expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["models", fetchElevenLabsModels, [{ ...apiModels[0], padding: "x".repeat(2 * 1024 * 1024) }]],
+    ["voices", fetchElevenLabsVoices, { voices: [{ voice_id: "sample", padding: "x".repeat(2 * 1024 * 1024) }] }],
+  ])("rejects an oversized ElevenLabs %s catalog", async (kind, fetchCatalog, body) => {
+    global.fetch.mockResolvedValueOnce(new Response(JSON.stringify(body)));
+    await expect(fetchCatalog(`oversized-${kind}`)).rejects.toThrow("exceeds the byte limit");
   });
 
   it("requires a key and throws on upstream errors", async () => {

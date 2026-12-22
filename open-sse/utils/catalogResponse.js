@@ -3,27 +3,27 @@ export const MAX_NORMALIZED_CATALOG_BYTES = 1024 * 1024;
 
 export class CatalogResponseTooLarge extends RangeError {}
 
-function checkContentLength(response) {
-  if (Number(response.headers?.get?.("content-length")) > MAX_CATALOG_RESPONSE_BYTES) {
+function checkContentLength(response, maxBytes) {
+  if (Number(response.headers?.get?.("content-length")) > maxBytes) {
     void response.body?.cancel?.().catch(() => {});
     throw new CatalogResponseTooLarge("Provider catalog Content-Length exceeds the byte limit");
   }
 }
 
-function checkDecodedBytes(text) {
-  if (Buffer.byteLength(text) > MAX_CATALOG_RESPONSE_BYTES) {
+function checkDecodedBytes(text, maxBytes) {
+  if (Buffer.byteLength(text) > maxBytes) {
     throw new CatalogResponseTooLarge("Decoded provider catalog exceeds the byte limit");
   }
 }
 
 // Fetch exposes decoded chunks, so compressed responses cannot bypass the limit.
-export async function readCatalogText(response) {
-  checkContentLength(response);
+export async function readCatalogText(response, maxBytes = MAX_CATALOG_RESPONSE_BYTES) {
+  checkContentLength(response, maxBytes);
   // Some adapters and mock responses only expose text()/json(). Native HTTP
   // responses use the streaming path, which stops reading at the limit.
   if (!response.body?.getReader) {
     const text = await response.text();
-    checkDecodedBytes(text);
+    checkDecodedBytes(text, maxBytes);
     return text;
   }
   const reader = response.body.getReader();
@@ -35,7 +35,7 @@ export async function readCatalogText(response) {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
       bytes += value.byteLength;
-      if (bytes > MAX_CATALOG_RESPONSE_BYTES) {
+      if (bytes > maxBytes) {
         // Cancel the decoded stream and its underlying transfer. Don't wait for
         // a potentially stalled transport before returning the failure.
         void reader.cancel().catch(() => {});
@@ -48,15 +48,15 @@ export async function readCatalogText(response) {
   }
 }
 
-export async function readCatalogJson(response) {
+export async function readCatalogJson(response, maxBytes = MAX_CATALOG_RESPONSE_BYTES) {
   // Compatibility responses may expose both methods but no stream.
   if (!response.body?.getReader && typeof response.json === "function") {
-    checkContentLength(response);
+    checkContentLength(response, maxBytes);
     const json = await response.json();
-    checkDecodedBytes(JSON.stringify(json));
+    checkDecodedBytes(JSON.stringify(json), maxBytes);
     return json;
   }
-  return JSON.parse(await readCatalogText(response));
+  return JSON.parse(await readCatalogText(response, maxBytes));
 }
 
 export function createCatalogBudget() {
@@ -70,9 +70,9 @@ export function createCatalogBudget() {
   };
 }
 
-export function serializeCatalogSnapshot(snapshot) {
+export function serializeCatalogSnapshot(snapshot, maxBytes = MAX_NORMALIZED_CATALOG_BYTES) {
   const serialized = JSON.stringify(snapshot);
-  if (Buffer.byteLength(serialized) > MAX_NORMALIZED_CATALOG_BYTES) {
+  if (Buffer.byteLength(serialized) > maxBytes) {
     throw new CatalogResponseTooLarge("Normalized catalog exceeds the byte limit");
   }
   return serialized;

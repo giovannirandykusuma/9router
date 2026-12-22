@@ -12,6 +12,8 @@ import path from "node:path";
 import { CATALOG_FILE, CATALOG_RAW_FILE, CATALOG_VERSION, invalidateCatalog, installCatalogSource } from "open-sse/providers/catalogOverride.js";
 
 const CATALOG_URL = "https://models.dev/api.json";
+// Unlike per-provider catalogs, models.dev includes the whole registry in one feed.
+const MAX_MODELS_DEV_BYTES = 16 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 60000;
 
 export const SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -255,12 +257,12 @@ export async function syncModelCatalog() {
     } else if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     } else {
-      const catalog = await readCatalogJson(response);
+      const catalog = await readCatalogJson(response, MAX_MODELS_DEV_BYTES);
       const etag = response.headers.get("etag") || null;
       const entries = await collectEntries();
       const { models, providers, prices } = build(catalog, entries);
-      const serialized = serializeCatalogSnapshot({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices });
-      const raw = serializeCatalogSnapshot(slim(catalog));
+      const serialized = serializeCatalogSnapshot({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices }, MAX_MODELS_DEV_BYTES);
+      const raw = serializeCatalogSnapshot(slim(catalog), MAX_MODELS_DEV_BYTES);
 
       writeAtomic(CATALOG_FILE, serialized);
       writeAtomic(CATALOG_RAW_FILE, raw);

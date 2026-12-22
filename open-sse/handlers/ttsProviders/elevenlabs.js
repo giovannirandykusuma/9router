@@ -1,5 +1,6 @@
 // ElevenLabs TTS — voice id with optional model_id prefix
 import { Buffer } from "node:buffer";
+import { readCatalogJson } from "../../utils/catalogResponse.js";
 
 const VOICES_TTL = 24 * 60 * 60 * 1000;
 const _voicesCache = new Map(); // by API key
@@ -14,7 +15,7 @@ export async function fetchElevenLabsVoices(apiKey) {
     headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
   });
   if (!res.ok) throw new Error(`ElevenLabs voices fetch failed: ${res.status}`);
-  const data = await res.json();
+  const data = await readCatalogJson(res);
   // Normalize: derive lang from labels for grouping
   const voices = (data.voices || []).map((v) => ({ ...v, lang: v.labels?.language || "en" }));
   _voicesCache.set(apiKey, { voices, time: now });
@@ -34,7 +35,7 @@ export async function fetchElevenLabsModels(apiKey) {
 
   const res = await fetch("https://api.elevenlabs.io/v1/models", { headers: { "xi-api-key": apiKey } });
   if (!res.ok) throw new Error(`ElevenLabs models fetch failed: ${res.status}`);
-  const models = (await res.json())
+  const models = (await readCatalogJson(res))
     .filter((m) => m.can_do_text_to_speech && !m.requires_alpha_access)
     .map((m) => ({ id: m.model_id, name: m.name || m.model_id, type: "tts" }));
   _modelsCache.set(apiKey, { models, time: now });
