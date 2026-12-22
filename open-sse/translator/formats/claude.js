@@ -6,6 +6,7 @@ import { applyCloaking } from "../../utils/claudeCloaking.js";
 import { resolveSessionId } from "../../utils/sessionManager.js";
 import { isValidClaudeSignature } from "../../utils/claudeSignature.js";
 import { restoreClaudeThinking, claudeSignatureMatch } from "../../services/claudeThinkingStore.js";
+import { createReplayBudget } from "../../services/thoughtSignatureStore.js";
 import { PROVIDERS } from "../../providers/index.js";
 import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 import { resolveThinkingReplay } from "../../providers/schema.js";
@@ -197,7 +198,7 @@ function isKeepableClaudeBlock(block, binding) {
 
 // Splice stored signed thinking back in front of the tool_use it preceded. Only when thinking
 // is on: replaying thinking into a thinking-off request is not something Claude emitted.
-function restoreSignedThinking(msg, body, binding) {
+function restoreSignedThinking(msg, body, binding, spend) {
   if (!binding || binding.owner) return false;
   const type = body.thinking?.type;
   if (type !== "enabled" && type !== "adaptive") return false;
@@ -208,7 +209,7 @@ function restoreSignedThinking(msg, body, binding) {
   let cursor = 0;
   for (const { toolUseId, blocks } of segments) {
     const owner = msg.content.findIndex((b, i) => i >= cursor && b.type === CLAUDE_BLOCK.TOOL_USE && b.id === toolUseId);
-    if (owner < 0) continue;
+    if (owner < 0 || !spend(blocks)) continue;
     msg.content.splice(cursor, 0, ...blocks);
     cursor = owner + blocks.length + 1;
     restored = restored || blocks.length > 0;
@@ -717,6 +718,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
 
     // Pass 2 (reverse): add cache_control to last assistant + handle thinking for Anthropic
     let lastAssistantProcessed = false;
+    const spendReplay = createReplayBudget();
     for (let i = filtered.length - 1; i >= 0; i--) {
       const msg = filtered[i];
 
@@ -757,7 +759,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
           msg.content = kept;
 
           // Non-Claude clients drop the signed blocks; put back the ones Anthropic issued for this turn.
-          if (isClaudeNative && !hasKeptThinking && hasToolUse && restoreSignedThinking(msg, body, binding)) {
+          if (isClaudeNative && !hasKeptThinking && hasToolUse && restoreSignedThinking(msg, body, binding, spendReplay)) {
             hasKeptThinking = true;
           }
 

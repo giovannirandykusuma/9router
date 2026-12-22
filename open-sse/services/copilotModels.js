@@ -1,3 +1,4 @@
+import { readCatalogJson } from "../utils/catalogResponse.js";
 /**
  * GitHub Copilot model catalog fetcher.
  *
@@ -54,7 +55,7 @@ async function fetchCatalogRaw(token, signal) {
       err.status = response.status;
       throw err;
     }
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     return Array.isArray(data?.data) ? data.data : [];
   } finally {
     clearTimeout(timeoutId);

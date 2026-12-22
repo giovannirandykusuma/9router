@@ -1,3 +1,4 @@
+import { readCatalogJson, CatalogResponseTooLarge } from "../utils/catalogResponse.js";
 import { buildClineHeaders } from "../shared/clineAuth.js";
 
 const CLINEPASS_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/models";
@@ -47,7 +48,7 @@ async function fetchClineRawModels(credentials) {
 
     if (!response.ok) return null;
 
-    const json = await response.json();
+    const json = await readCatalogJson(response);
     const rawList = Array.isArray(json) ? json : json?.data;
     return Array.isArray(rawList) ? rawList : null;
   } catch {
@@ -85,6 +86,8 @@ export async function resolveClinepassModels(credentials) {
  * @param {{accessToken?: string, apiKey?: string}} credentials
  * @returns {Promise<{id: string, name: string}[] | null>}
  */
+const OVERSIZED = Symbol("oversized");
+
 async function fetchClineFreeTierModels() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -98,15 +101,15 @@ async function fetchClineFreeTierModels() {
 
     if (!response.ok) return null;
 
-    const json = await response.json();
+    const json = await readCatalogJson(response);
     const free = Array.isArray(json?.free) ? json.free : [];
     if (!free.length) return null;
 
     return free
       .filter((m) => typeof m?.id === "string" && m.id.trim() !== "")
       .map((m) => ({ id: m.id, name: m.name || m.id }));
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof CatalogResponseTooLarge ? OVERSIZED : null;
   } finally {
     clearTimeout(timer);
   }
@@ -135,6 +138,7 @@ export async function resolveClineModels(credentials) {
   // free[] in. First writer wins on a shared id, keeping the catalog's entry
   // for anything the two sources agree on.
   const freeTier = await fetchClineFreeTierModels();
+  if (freeTier === OVERSIZED) return null;
   const byId = new Map(models.map((m) => [m.id, m]));
   for (const m of freeTier || []) {
     if (!byId.has(m.id)) byId.set(m.id, m);

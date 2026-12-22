@@ -1,3 +1,4 @@
+import { readCatalogJson, readCatalogText } from "../utils/catalogResponse.js";
 // Zed hosted LLM aggregator — auth + model-catalog helpers.
 //
 // Zed's cloud (cloud.zed.dev) authenticates native apps with a self-generated RSA
@@ -393,10 +394,10 @@ export async function resolveZedModels(credentials, options = {}) {
       },
     });
     if (!response.ok) {
-      const text = await response.text().catch(() => "");
+      const text = await readCatalogText(response).catch(() => "");
       throw new Error(`Zed models failed: ${response.status} ${text}`);
     }
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     const rawModels = Array.isArray(data?.models) ? data.models : [];
     const models = rawModels
       .map(mapZedModel)

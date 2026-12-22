@@ -1,3 +1,4 @@
+import { readCatalogJson, readCatalogText } from "../utils/catalogResponse.js";
 /**
  * Kiro model catalog fetcher.
  *
@@ -180,14 +181,14 @@ async function fetchKiroCatalogRaw(credentials, signal) {
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    const text = await readCatalogText(response).catch(() => "");
     const err = new Error(`Kiro ListAvailableModels ${response.status}: ${text || response.statusText}`);
     err.status = response.status;
     err.body = text;
     throw err;
   }
 
-  const data = await response.json();
+  const data = await readCatalogJson(response);
   const models = Array.isArray(data?.models) ? data.models : [];
   return models;
 }

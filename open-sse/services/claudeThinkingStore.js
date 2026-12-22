@@ -1,6 +1,6 @@
 import {
   claudeSignedValue as signedValue, isClaudeThinkingBlock, digest, historySeed, isSignature, issuerMatches,
-  issuerChanges, MAX_THINKING_ITEMS, MAX_FRAME_CHARS, observeThinking,
+  issuerChanges, MAX_THINKING_ITEMS, MAX_FRAME_CHARS, observeThinking, createReplayBudget,
 } from "./thoughtSignatureStore.js";
 import { readThinking, writeThinking } from "../../src/lib/db/repos/thinkingRepo.js";
 import { CLAUDE_BLOCK, CLAUDE_DELTA, CLAUDE_EVENT, CLAUDE_STOP, CLAUDE_SIGNATURE_FIELDS, ROLE } from "../translator/schema/index.js";
@@ -109,6 +109,7 @@ export function prepareClaudeTurns(body, binding) {
   if (!binding?.capture || !Array.isArray(body.messages)) return;
   let prefix = historySeed(binding, body);
   binding.restored = new Map();
+  const spend = createReplayBudget();
   const textOnly = binding.policy.textOnly;
   const active = binding.replay && body.thinking?.type !== "disabled" && (!textOnly || body.tools?.length);
   body.messages = body.messages.map((msg, messageIndex) => {
@@ -128,7 +129,9 @@ export function prepareClaudeTurns(body, binding) {
       content.splice(index, 0, block);
     }
     if (supplied.length === saved.blocks.length && saved.blocks.every(({ index, block }) => signedValue(parts[index]) === signedValue(block))) return msg;
-    binding.restored.set(messageIndex, { id, blocks: saved.blocks.map(entry => entry.block) });
+    const blocks = saved.blocks.map(entry => entry.block);
+    if (!spend(blocks)) return msg;
+    binding.restored.set(messageIndex, { id, blocks });
     return { ...msg, content };
   });
   binding.prefix = prefix;

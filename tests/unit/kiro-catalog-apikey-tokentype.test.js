@@ -20,21 +20,16 @@ const PROFILE_ARN =
   "arn:aws:codewhisperer:us-east-1:123456789012:profile/TESTPROFILE1";
 
 function mockCatalogOk() {
-  return vi.spyOn(globalThis, "fetch").mockResolvedValue({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      models: [
-        {
-          modelId: "claude-opus-5",
-          modelName: "Claude Opus 5",
-          rateMultiplier: 2.2,
-          tokenLimits: { maxInputTokens: 200000 },
-        },
-      ],
-    }),
-    text: async () => "",
-  });
+  return vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+    models: [
+      {
+        modelId: "claude-opus-5",
+        modelName: "Claude Opus 5",
+        rateMultiplier: 2.2,
+        tokenLimits: { maxInputTokens: 200000 },
+      },
+    ],
+  }));
 }
 
 describe("kiro catalog fetch TokenType (#6000)", () => {

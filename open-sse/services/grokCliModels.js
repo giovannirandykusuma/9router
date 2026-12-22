@@ -1,3 +1,4 @@
+import { readCatalogJson } from "../utils/catalogResponse.js";
 import {
   GROK_CLI_BASE_URL,
   GROK_CLI_CLIENT_IDENTIFIER,
@@ -117,7 +118,7 @@ export async function resolveGrokCliModels(credentials, options = {}) {
       };
     }
 
-    const models = parseGrokCliModels(await response.json());
+    const models = parseGrokCliModels(await readCatalogJson(response));
     return models.length
       ? { models }
       : { models: [], warning: "Grok CLI returned no selectable models." };

@@ -1,3 +1,4 @@
+import { readCatalogJson, fitsCatalogSnapshot } from "../utils/catalogResponse.js";
 // Live model metadata for CodeBuddy CN/intl.
 //
 // The gateway's /v3/config payload is the authoritative catalog: it publishes
@@ -216,7 +217,7 @@ export async function resolveCodeBuddyModels(conn, provider, options = {}) {
     }
     if (!response.ok) return null;
 
-    const payload = await response.json();
+    const payload = await readCatalogJson(response);
     const data = payload?.data || payload;
     const rawModels = Array.isArray(data?.models) ? data.models : null;
     if (!rawModels || rawModels.length === 0) return null;
@@ -232,7 +233,6 @@ export async function resolveCodeBuddyModels(conn, provider, options = {}) {
     // chat models (e.g. only media/default entries); let the caller fall back
     // to the next connection or the static snapshot.
     if (entries.length === 0) return null;
-    restoreCodeBuddyCatalog(providerId, entries);
     const models = entries.map(({ id, name }) => ({ id, name }));
     const seen = new Set(models.map((model) => model.id));
     for (const legacy of getCodeBuddyLegacyPublishedModels(providerId)) {
@@ -241,6 +241,8 @@ export async function resolveCodeBuddyModels(conn, provider, options = {}) {
       models.push({ id: legacy.id, name: legacy.name });
     }
     const result = { models, metadata: entries };
+    if (!fitsCatalogSnapshot(result)) return null;
+    restoreCodeBuddyCatalog(providerId, entries);
     rememberAccount(cacheKey, result);
     return result;
   } catch (err) {

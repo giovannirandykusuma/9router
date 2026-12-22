@@ -31,7 +31,7 @@ const clearClaudeThinkingStore = () => { db.run("DELETE FROM thinkingCache"); };
 const getClaudeThinkingStoreSize = () => db.get("SELECT COUNT(*) AS n FROM thinkingCache WHERE kind = 'claude-turn'").n;
 
 import {
-  storeClaudeThinking, restoreClaudeThinking, buildThinkingRecoveryBody, claudeSignatureMatch,
+  storeClaudeThinking, restoreClaudeThinking, buildThinkingRecoveryBody, claudeSignatureMatch, prepareClaudeTurns,
 } from "../../open-sse/services/claudeThinkingStore.js";
 import { prepareClaudeRequest, normalizeClaudePassthrough } from "../../open-sse/translator/formats/claude.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
@@ -99,6 +99,31 @@ describe("prepareClaudeRequest restores stored thinking (OpenAI client → claud
       { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "get_time", input: {} }] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "12:00" }] },
     ],
+  });
+
+  it.each([false, true])("bounds cumulative UTF-8 replay bytes (scoped: %s)", scoped => {
+    const body = request();
+    const binding = scoped ? { ...BINDING, owner: "test-owner", capture: true, replay: true, policy: {} } : BINDING;
+    body.messages.length = 1;
+    for (let i = 0; i < 3; i++) {
+      const tool = { ...turn()[1], id: `toolu_${i}` };
+      const block = { ...turn(caqsSignature(i + 1))[0], thinking: "é".repeat(270_000) };
+      if (scoped) prepareClaudeTurns(structuredClone(body), binding);
+      expect(storeClaudeThinking({ ...binding, content: [block, tool] })).toBe(true);
+      body.messages.push({ role: "assistant", content: [tool] }, {
+        role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: "ok" }],
+      });
+    }
+    expect(JSON.stringify(body).length).toBeLessThan(1024);
+
+    if (scoped) prepareClaudeTurns(body, binding);
+    const out = scoped ? body : prepareClaudeRequest(body, "claude", null, "conn-a", null, null, binding);
+    const blocks = out.messages.flatMap(msg => Array.isArray(msg.content) ? msg.content : []);
+    const replayed = blocks.filter(block => block.type === "thinking");
+    expect(replayed).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(replayed))).toBeLessThanOrEqual(1024 * 1024);
+    expect(blocks.filter(block => block.type === "tool_use")).toHaveLength(3);
+    expect(blocks.filter(block => block.type === "tool_result")).toHaveLength(3);
   });
 
   it("puts the signed block back before its tool_use", () => {

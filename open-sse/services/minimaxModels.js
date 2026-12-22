@@ -1,9 +1,11 @@
+import { readCatalogJson, CatalogResponseTooLarge } from "../utils/catalogResponse.js";
 import { createHash } from "node:crypto";
 import minimaxProvider from "../providers/registry/minimax.js";
 
 const TTL_MS = 10 * 60 * 1000;
 const MAX_ACCOUNTS = 128;
 const cache = new Map();
+const OVERSIZED = Symbol("oversized");
 
 async function fetchModels(url, headers, fetchImpl) {
   try {
@@ -13,12 +15,12 @@ async function fetchModels(url, headers, fetchImpl) {
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return null;
-    const { data } = await response.json();
+    const { data } = await readCatalogJson(response);
     if (!Array.isArray(data)) return null;
     const models = data.filter((m) => typeof m?.id === "string" && m.id.trim());
     return models.length ? models : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof CatalogResponseTooLarge ? OVERSIZED : null;
   }
 }
 
@@ -38,6 +40,11 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, forceR
         "anthropic-version": "2023-06-01",
       }, fetchImpl),
     ]);
+    if (openai === OVERSIZED || anthropic === OVERSIZED) {
+      if (previous) cache.set(fingerprint, previous);
+      else cache.delete(fingerprint);
+      return null;
+    }
     const lists = {
       openai: openai ?? previous?.lists?.openai,
       anthropic: anthropic ?? previous?.lists?.anthropic,

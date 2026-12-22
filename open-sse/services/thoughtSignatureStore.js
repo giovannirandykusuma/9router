@@ -381,6 +381,18 @@ function applyChat(msg, { fields, calls, blocks }, policy) {
   return result;
 }
 
+// Each outbound request uses one replay adapter. Count UTF-8 wire bytes of
+// cached data, not client-supplied history; skip a turn if it would not fit.
+export function createReplayBudget() {
+  let remaining = THINKING_LIMITS.restoredRequestBytes;
+  return (payload) => {
+    const bytes = Buffer.byteLength(JSON.stringify(payload));
+    if (bytes > remaining) return false;
+    remaining -= bytes;
+    return true;
+  };
+}
+
 export function prepareSignedTurns(body, scope) {
   if (scope.policy.adapter !== "chat" && !scope.gemini) return;
   if (!scope.capture && !scope.gemini) return;
@@ -389,6 +401,7 @@ export function prepareSignedTurns(body, scope) {
   if (!Array.isArray(target[key])) return;
   let prefix = scope.capture && historySeed(scope, target);
   const signedIds = new Map();
+  const spend = createReplayBudget();
   target[key] = target[key].map(msg => {
     if (!msg) return msg;
     const assistant = msg.role === (scope.gemini ? GEMINI_ROLE.MODEL : ROLE.ASSISTANT);
@@ -417,9 +430,13 @@ export function prepareSignedTurns(body, scope) {
     if (!scope.replay) return clean;
     const saved = readThinking(TURN, prefix);
     if (!saved) return clean;
-    if (scope.gemini) return applyGemini(clean, saved.entries);
+    if (scope.gemini) {
+      const restored = applyGemini(clean, saved.entries);
+      return restored !== clean && spend(saved.entries) ? restored : clean;
+    }
     if (scope.policy.textOnly && (!target.tools?.length || target.thinking?.type === "disabled")) return clean;
     const restored = applyChat(clean, saved, scope.policy);
+    if (restored === clean || !spend(saved)) return clean;
     restored.tool_calls?.forEach((call, i) => {
       if (call.id !== clean.tool_calls[i].id) signedIds.set(clean.tool_calls[i].id, call.id);
     });

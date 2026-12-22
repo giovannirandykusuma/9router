@@ -1,3 +1,4 @@
+import { readCatalogJson } from "../utils/catalogResponse.js";
 /**
  * Qoder model catalog fetcher.
  *
@@ -249,7 +250,7 @@ async function fetchQoderCatalogRaw(credentials, signal, proxyOptions = null, re
 
   if (!response.ok) return null;
 
-  const body = await response.json().catch(() => null);
+  const body = await readCatalogJson(response).catch(() => null);
   if (!body || !Array.isArray(body.chat)) return null;
 
   const models = [];

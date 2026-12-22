@@ -1,3 +1,4 @@
+import { readCatalogJson } from "../utils/catalogResponse.js";
 /**
  * CommandCode model discovery.
  *
@@ -46,7 +47,7 @@ export async function resolveCommandCodeModels(fetchImpl = fetch) {
       headers: { ...commandcodeProvider.transport.headers }
     });
     if (!response?.ok) return null;
-    const models = parseCommandCodeModels(await response.json());
+    const models = parseCommandCodeModels(await readCatalogJson(response));
     return models.length > 0 ? { models } : null;
   } catch {
     return null;

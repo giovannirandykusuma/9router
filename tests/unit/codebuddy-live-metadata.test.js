@@ -81,11 +81,7 @@ const conn = {
   refreshToken: "refresh-1",
 };
 
-const productConfigResponse = (models = LIVE_MODELS) => ({
-  ok: true,
-  status: 200,
-  json: async () => ({ data: { models } }),
-});
+const productConfigResponse = (models = LIVE_MODELS) => Response.json({ data: { models } });
 
 describe("CodeBuddy live product-config metadata", () => {
   beforeEach(() => {

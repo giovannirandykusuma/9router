@@ -1,3 +1,4 @@
+import { MAX_CATALOG_RESPONSE_BYTES } from "../utils/catalogResponse.js";
 /**
  * Cursor live model catalog fetcher.
  *
@@ -98,6 +99,7 @@ function http2PostProto(url, headers, body, signal, timeoutMs) {
     const urlObj = new URL(url);
     const client = http2.connect(`https://${urlObj.host}`);
     const chunks = [];
+    let bytes = 0;
     let responseHeaders = {};
     let settled = false;
 
@@ -124,7 +126,15 @@ function http2PostProto(url, headers, body, signal, timeoutMs) {
     });
 
     req.on("response", (hdrs) => { responseHeaders = hdrs; });
-    req.on("data", (chunk) => { chunks.push(chunk); });
+    req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_CATALOG_RESPONSE_BYTES) {
+        req.close();
+        finish(reject)(new RangeError("Cursor catalog exceeds the byte limit"));
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", finish(() => {
       resolve({
         status: Number(responseHeaders[":status"] || 0),

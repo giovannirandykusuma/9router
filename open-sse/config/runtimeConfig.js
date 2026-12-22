@@ -36,6 +36,7 @@ export const THINKING_LIMITS = {
   cleanupMs: 60 * 60 * 1000,
   maxRows: 30_000,
   maxBytes: 128 * 1024 * 1024,
+  restoredRequestBytes: 1024 * 1024,
   maxSqlJsBytes: 4 * 1024 * 1024,
 };
 

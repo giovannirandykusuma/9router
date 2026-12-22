@@ -1,3 +1,4 @@
+import { readCatalogJson } from "../utils/catalogResponse.js";
 import { createHash } from "crypto";
 
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
@@ -130,7 +131,7 @@ async function fetchKimchiCatalogRaw(token, endpoint, options = {}) {
       throw error;
     }
 
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     return Array.isArray(data?.models) ? data.models : [];
   } finally {
     clearTimeout(timeout);

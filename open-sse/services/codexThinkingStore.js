@@ -4,7 +4,7 @@ import {
   RESPONSES_EVENT, RESPONSES_ITEM, RESPONSES_STATUS, ROLE, PRIVATE_REASONING_FIELDS, THINKING_FIELD, THOUGHT_FIELDS,
 } from "../translator/schema/index.js";
 import {
-  CODEX_PREFIX, digest, historySeed, isSignature, issuerMatches, ISSUER, MAX_THINKING_ITEMS, observeThinking, THOUGHT_TYPES,
+  CODEX_PREFIX, digest, historySeed, isSignature, issuerMatches, ISSUER, MAX_THINKING_ITEMS, observeThinking, THOUGHT_TYPES, createReplayBudget,
 } from "./thoughtSignatureStore.js";
 
 export { reasoningScope, isolateThinkingBlocks } from "./thoughtSignatureStore.js";
@@ -124,7 +124,12 @@ export function captureReasoning(response, scope) {
 
 function replayItem(item, scope) {
   if (!scope.codex) return { ...item };
-  return { type: item.type, [ENCRYPTED]: item[ENCRYPTED], summary: Array.isArray(item.summary) ? item.summary : [] };
+  return {
+    type: item.type,
+    [ENCRYPTED]: item[ENCRYPTED],
+    summary: Array.isArray(item.summary) ? item.summary : [],
+    ...(item.content?.length ? { content: item.content } : {}),
+  };
 }
 
 export function prepareReasoningInput(input, scope, body = {}) {
@@ -138,6 +143,7 @@ export function prepareReasoningInput(input, scope, body = {}) {
   }
   let prefix = scope.translated && scope.capture && historySeed(scope, body);
   let hasReasoning = false;
+  const spend = createReplayBudget();
   for (const item of input) {
     if (item?.type === RESPONSES_ITEM.REASONING) {
       const value = opaque(item);
@@ -147,8 +153,12 @@ export function prepareReasoningInput(input, scope, body = {}) {
         hasReasoning = true;
       } else if (!scope.codex && !value && !item[LEGACY_ENCRYPTED] && !THOUGHT_FIELDS.some(key => item[key])) {
         result.push(item);
-      } else if (Array.isArray(item.summary) && item.summary.length) {
-        result.push({ type: item.type, summary: item.summary });
+      } else {
+        const hasContent = value => Array.isArray(value) ? value.length > 0 : Boolean(value);
+        const plain = { type: item.type };
+        if (hasContent(item.summary)) plain.summary = item.summary;
+        if (hasContent(item.content)) plain.content = item.content;
+        if (Object.keys(plain).length > 1) result.push(plain);
       }
       continue;
     }
@@ -170,12 +180,15 @@ export function prepareReasoningInput(input, scope, body = {}) {
       const matched = isCall(item) ? outputs.has(item.call_id) : item?.role === ROLE.ASSISTANT;
       const saved = marker && matched && !hasReasoning && scope.replay && readThinking(ANCHOR, prefix);
       if (saved && saved.items.every(r => !present.has(opaque(r)) && canKeep(opaque(r), scope, r.id))) {
-        if (saved.items.length && result.at(-1)?.type === RESPONSES_ITEM.REASONING && !opaque(result.at(-1))) result.pop();
-        for (const r of saved.items) {
-          result.push(replayItem(r, scope));
-          present.add(opaque(r));
+        const items = saved.items.map(r => replayItem(r, scope));
+        const signature = isCall(item) && !scope.codex && saved.signature && issuerMatches(saved.signature, scope)
+          ? saved.signature : undefined;
+        if (spend({ items, [THOUGHT]: signature })) {
+          if (items.length && result.at(-1)?.type === RESPONSES_ITEM.REASONING && !opaque(result.at(-1))) result.pop();
+          result.push(...items);
+          for (const r of saved.items) present.add(opaque(r));
+          if (signature) clean[THOUGHT] = signature;
         }
-        if (isCall(item) && saved.signature && !scope.codex && issuerMatches(saved.signature, scope)) clean[THOUGHT] = saved.signature;
       }
     }
     hasReasoning = false;

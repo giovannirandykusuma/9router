@@ -1,3 +1,4 @@
+import { readCatalogJson } from "open-sse/utils/catalogResponse.js";
 import claudeProvider from "open-sse/providers/registry/claude.js";
 
 // Discovery uses the same credential contract as inference. Never fall through
@@ -23,7 +24,7 @@ export async function resolveClaudeModels(connection, fetchModels = fetch) {
     // Neither upstream response bodies nor fetch errors are safe to expose:
     // proxies can echo request headers (including credentials) in either.
     if (!response.ok) return { error: `Failed to fetch models: ${response.status}`, status: response.status };
-    const data = await response.json();
+    const data = await readCatalogJson(response);
     return { models: Array.isArray(data?.data) ? data.data : [] };
   } catch {
     return { error: "Failed to fetch Claude models", status: 502 };

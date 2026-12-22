@@ -59,11 +59,7 @@ describe("CodeBuddy live catalog in /v1/models", () => {
       accessToken: "token-1",
       providerSpecificData: {},
     }]);
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ data: { models: liveModels } }),
-    })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: { models: liveModels } })));
   });
 
   afterEach(() => {

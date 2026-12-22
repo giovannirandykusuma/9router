@@ -59,11 +59,7 @@ describe("CodeBuddy background metadata refresh", () => {
         return { ok: false, status: 500, text: async () => "down" };
       }
       if (options.headers.Authorization === "Bearer good-api-key") {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ data: { models: LIVE_MODELS } }),
-        };
+        return Response.json({ data: { models: LIVE_MODELS } });
       }
       return { ok: false, status: 401, text: async () => "unexpected token" };
     });

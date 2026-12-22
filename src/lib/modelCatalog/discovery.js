@@ -1,3 +1,4 @@
+import { readCatalogJson, createCatalogBudget } from "open-sse/utils/catalogResponse.js";
 import { REGISTRY_MODEL_ENDPOINTS } from "@/shared/utils/selectableModels";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { FILTERS } from "@/app/api/providers/suggested-models/filters.js";
@@ -588,7 +589,7 @@ const PROVIDER_MODELS_CONFIG = {
       if (!response.ok) {
         return { error: `Failed to fetch models: ${response.status}`, status: response.status };
       }
-      const data = await response.json();
+      const data = await readCatalogJson(response);
       return { models: parseOpenAIStyleModels(data) };
     }
   }
@@ -613,7 +614,7 @@ function nonChatKind(model, id) {
   return null;
 }
 
-function normalizeCatalog(provider, rows) {
+function normalizeCatalog(provider, rows, spend) {
   const known = new Map(getModelsByProviderId(provider).map((m) => [m.id, m]));
   const models = new Map();
   for (const row of rows) {
@@ -649,9 +650,11 @@ function normalizeCatalog(provider, rows) {
     if (typeof model.isReasoning !== "boolean") delete model.isReasoning;
     if (!Number.isFinite(model.contextLength) || model.contextLength <= 0) delete model.contextLength;
     if (!Number.isFinite(model.maxOutputTokens) || model.maxOutputTokens <= 0) delete model.maxOutputTokens;
-    models.set(id, model);
+    const [normalized] = withModelCapabilities(provider, [model]);
+    if (!spend(normalized)) return null;
+    models.set(id, normalized);
   }
-  return withModelCapabilities(provider, [...models.values()]);
+  return [...models.values()];
 }
 
 async function requestModels(conn, config) {
@@ -680,7 +683,7 @@ async function requestModels(conn, config) {
   const body = typeof config.body === "function" ? config.body(conn) : config.body;
   const response = await fetchCatalog(conn, url, { method: config.method, headers, body: JSON.stringify(body) });
   if (!response.ok) return { error: `Failed to fetch models: ${response.status}`, status: response.status };
-  const data = await response.json();
+  const data = await readCatalogJson(response);
   const models = config.parseResponse(data);
   if (!Array.isArray(models)) return { error: "Invalid models response", status: 502 };
   return { models: conn.provider === "api-airforce" ? FILTERS["airforce-free"](models) : models };
@@ -698,6 +701,8 @@ export async function discoverConnectionModels(conn) {
     if (refreshed.accessToken && refreshed.accessToken !== conn.accessToken) result = await requestModels(refreshed, config);
   }
   if (result.error) return result;
-  const models = normalizeCatalog(conn.provider, result.models || []);
+  const spend = createCatalogBudget();
+  const models = spend(result.metadata) && spend(result.routable) && normalizeCatalog(conn.provider, result.models || [], spend);
+  if (!models) return { error: "Normalized catalog exceeds the byte limit", status: 502 };
   return { models, warning: result.warning, routable: result.routable, metadata: result.metadata };
 }

@@ -73,6 +73,20 @@ describe("Codex invalid encrypted-content recovery", () => {
     ).shouldFallback).toBe(true);
   });
 
+  it("preserves a content-only reasoning turn on HTTP 400 recovery", async () => {
+    const content = [{ type: "reasoning_text", text: "keep this reasoning" }];
+    const body = requestBody();
+    body.input[0] = { type: "reasoning", encrypted_content: foreignBlob, content };
+    fetchMock.mockResolvedValueOnce(encryptedError()).mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const result = await new CodexExecutor().execute({ model: body.model, body, stream: true, credentials });
+
+    expect(result.response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).input[0]).toMatchObject({ encrypted_content: foreignBlob });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).input[0]).toEqual({ type: "reasoning", content });
+  });
+
   it("retries once on the same account after removing only unusable reasoning ciphertext", async () => {
     fetchMock
       .mockResolvedValueOnce(encryptedError())
