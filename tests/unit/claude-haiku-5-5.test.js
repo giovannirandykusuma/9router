@@ -106,8 +106,8 @@ describe("Claude Haiku 5.5 exact-provider refresh", () => {
   });
 
   it("refreshes fingerprints without changing the upstream model ID", () => {
-    expect(claude.transport.headers["User-Agent"]).toBe("claude-cli/2.1.337 (external, sdk-cli)");
-    expect(codex.transport.cliVersion).toBe("0.177.1");
+    expect(claude.transport.headers["User-Agent"]).toBe("claude-cli/2.1.330 (external, sdk-cli)");
+    expect(codex.transport.cliVersion).toBe("0.177.3");
   });
 
   it("sets only the generated Claude CLI Haiku default to the new ID", () => {

@@ -2,7 +2,7 @@ import claudeProvider from "open-sse/providers/registry/claude.js";
 
 // Discovery uses the same credential contract as inference. Never fall through
 // to the other credential when an explicit authType has no usable token.
-export async function resolveClaudeModels(connection) {
+export async function resolveClaudeModels(connection, fetchModels = fetch) {
   const authType = connection.authType || (connection.accessToken ? "oauth" : "apikey");
   const oauth = authType === "oauth";
   const token = oauth ? connection.accessToken : authType === "apikey" ? connection.apiKey : null;
@@ -17,7 +17,7 @@ export async function resolveClaudeModels(connection) {
   if (oauth) headers["Anthropic-Beta"] = "oauth-2025-04-20";
 
   try {
-    const response = await fetch("https://api.anthropic.com/v1/models", {
+    const response = await fetchModels("https://api.anthropic.com/v1/models", {
       method: "GET", headers, redirect: "error",
     });
     // Neither upstream response bodies nor fetch errors are safe to expose:

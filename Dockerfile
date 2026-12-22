@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-ARG NODE_IMAGE=node:22.23.4-alpine
+ARG NODE_IMAGE=node:22.24.0-alpine
+ARG CLAUDE_CLI_VERSION=2.1.330
 ARG ALPINE_MIRROR=dl-cdn.alpinelinux.org
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 ARG APP_VERSION=unknown
@@ -31,7 +32,7 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY . ./
 # Optional explicit CLI fingerprints; the committed defaults remain unchanged.
-ARG CLAUDE_CLI_VERSION=
+ARG CLAUDE_CLI_VERSION
 ARG CODEX_CLI_VERSION=
 RUN node scripts/set-cli-fingerprints.mjs "$CLAUDE_CLI_VERSION" "$CODEX_CLI_VERSION"
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -64,6 +65,7 @@ RUN --mount=type=cache,target=/root/.npm \
 FROM ${NODE_IMAGE} AS runner
 ARG ALPINE_MIRROR
 ARG APP_VERSION
+ARG CLAUDE_CLI_VERSION
 WORKDIR /app
 
 RUN if [ "$ALPINE_MIRROR" != "dl-cdn.alpinelinux.org" ]; then \
@@ -80,6 +82,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV DATA_DIR=/app/data
 # Public build identity, separate from the upstream release in package.json.
 ENV APP_VERSION=${APP_VERSION}
+# Keep the runtime from replacing the baked Claude identity with npm latest.
+ENV CLAUDE_CLI_VERSION=${CLAUDE_CLI_VERSION}
 
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/static ./.next/static

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ getApiKeyByKey: vi.fn(), getProviderConnections: vi.fn(),
-  getCombos: vi.fn(), resolveCopilot: vi.fn(), updateProviderCredentials: vi.fn(), fetch: vi.fn() }));
+  readProviderCatalogs: vi.fn(), getCombos: vi.fn(), resolveCopilot: vi.fn(), updateProviderCredentials: vi.fn(), fetch: vi.fn() }));
 vi.mock("@/lib/localDb", () => ({ getProviderConnections: mocks.getProviderConnections, getCombos: mocks.getCombos, getProviderNodes: async () => [],
   getComboByName: async (name) => (await mocks.getCombos()).find((c) => c.name === name),
   getCustomModels: async () => [], getModelAliases: async () => ({}) }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: mocks.getCombos }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({ readProviderCatalogs: mocks.readProviderCatalogs }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: mocks.getApiKeyByKey }));
 vi.mock("@/sse/services/tokenRefresh", () => ({ updateProviderCredentials: mocks.updateProviderCredentials }));
@@ -18,6 +19,7 @@ const request = (suffix = "") => new Request(`http://router.test/v1/models${suff
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getCombos.mockResolvedValue([]);
+  mocks.readProviderCatalogs.mockResolvedValue(new Map());
   vi.stubGlobal("fetch", mocks.fetch);
   mocks.fetch.mockImplementation(async () => Response.json({ data: [{ id: "MiniMax-M4" }] }));
   mocks.getProviderConnections.mockResolvedValue([
@@ -42,6 +44,7 @@ it.each([false, true])("only uses the allowed account before any live lookup (de
   const res = detail ? await GET_DETAIL(request("/minimax/MiniMax-M4"), { params: { model: ["minimax", "MiniMax-M4"] } }) : await GET(request());
   expect(res.status).toBe(200);
   expect(mocks.fetch).toHaveBeenCalled();
+  expect(mocks.readProviderCatalogs).not.toHaveBeenCalled();
   for (const [url, init] of mocks.fetch.mock.calls) {
     expect(url).toMatch(/^https:\/\/api\.minimax\.io\//);
     const headers = new Headers(init.headers);

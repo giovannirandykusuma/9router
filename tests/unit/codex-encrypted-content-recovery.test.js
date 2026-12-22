@@ -31,6 +31,10 @@ function encryptedError(
   });
 }
 
+// Synthetic transport-shaped envelopes; no real provider ciphertext.
+const foreignBlob = "gAAAAA" + "A".repeat(92);
+const emptyBlob = "gAAAAA" + "B".repeat(92);
+
 function requestBody() {
   return {
     model: "gpt-5.5",
@@ -38,12 +42,12 @@ function requestBody() {
       {
         type: "reasoning",
         summary: [{ type: "summary_text", text: "keep this summary" }],
-        encrypted_content: "foreign-secret",
+        encrypted_content: foreignBlob,
       },
       {
         type: "reasoning",
         summary: [],
-        encrypted_content: "ciphertext-only-secret",
+        encrypted_content: emptyBlob,
       },
       {
         type: "message",
@@ -102,8 +106,8 @@ describe("Codex invalid encrypted-content recovery", () => {
     expect(body.input.filter((item) => item.encrypted_content)).toHaveLength(2);
 
     expect(log.warn).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("foreign-secret");
-    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("ciphertext-only-secret");
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain(foreignBlob);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain(emptyBlob);
   });
 
   it("recognizes the observed verification message without an error code", async () => {
@@ -153,7 +157,7 @@ describe("Codex invalid encrypted-content recovery", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][1].body).toContain("foreign-secret");
+    expect(fetchMock.mock.calls[0][1].body).toContain(foreignBlob);
   });
 
   it("does not retry unrelated bad requests", async () => {

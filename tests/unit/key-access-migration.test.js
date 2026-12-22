@@ -117,7 +117,7 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
 });
 
 it("migrates a v4 fork database without changing keys, policies, or MCP rows", async () => {
-  const { TABLES, buildCreateTableSql } = await import("@/lib/db/schema.js");
+  const { SCHEMA_VERSION, TABLES, buildCreateTableSql } = await import("@/lib/db/schema.js");
   fs.mkdirSync(path.join(tempDir, "db"), { recursive: true });
   const sqlite = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
   const newColumns = ["note", "limitType", "limitValue", "limitReset", "expiresAt"];
@@ -144,7 +144,8 @@ it("migrates a v4 fork database without changing keys, policies, or MCP rows", a
   sqlite.close();
 
   const { db, adapter } = await boot();
-  expect(adapter.get("SELECT value FROM _meta WHERE key = 'schemaVersion'").value).toBe("5");
+  expect(adapter.get("SELECT value FROM _meta WHERE key = 'schemaVersion'").value).toBe(String(SCHEMA_VERSION));
+  expect(adapter.get("SELECT COUNT(*) AS count FROM thinkingCache").count).toBe(0);
   const newFields = Object.fromEntries(newColumns.map((name) => [name, null]));
   for (const table of tables) {
     const expected = table === "apiKeys" ? rows[table].map((row) => ({ ...row, ...newFields })) : rows[table];

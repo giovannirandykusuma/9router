@@ -13,11 +13,11 @@ on:
         required: false
         type: string
       claude_cli_version:
-        description: "Claude CLI fingerprint version (default: latest on npm)"
+        description: "Claude CLI fingerprint version (default: fork pin)"
         required: false
         type: string
       codex_cli_version:
-        description: "Codex CLI fingerprint version (default: latest on npm)"
+        description: "Codex CLI fingerprint version (default: fork pin)"
         required: false
         type: string
 
@@ -47,9 +47,8 @@ jobs:
           IN_CODEX: ${{ inputs.codex_cli_version }}
         run: |
           set -euo pipefail
-          npm_latest() { curl -fsS --max-time 30 "https://registry.npmjs.org/$1/latest" | jq -r .version; }
-          CL="${IN_CLAUDE:-$(npm_latest '%40anthropic-ai%2Fclaude-code')}"
-          CX="${IN_CODEX:-$(npm_latest '%40openai%2Fcodex')}"
+          CL="${IN_CLAUDE:-$(sed -n 's/^export const CLAUDE_CLI_VERSION = "\([^"]*\)";$/\1/p' open-sse/providers/shared.js)}"
+          CX="${IN_CODEX:-$(sed -n 's/^const CODEX_CLI_VERSION = "\([^"]*\)";$/\1/p' open-sse/providers/registry/codex.js)}"
           re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
           [[ "$CL" =~ $re ]] && [[ "$CX" =~ $re ]]
           APP=$(node -p 'require("./package.json").version')

@@ -1,5 +1,5 @@
 // Guards the deduped Antigravity OAuth client: same values across all 3 sources after refactor.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 const EXPECTED = {
   clientId: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
@@ -47,4 +47,35 @@ describe("antigravity oauth client (deduped)", () => {
     expect(src).not.toContain(EXPECTED.clientSecret); // antigravity secret no longer hardcoded here
     expect(src).not.toContain(GOOGLE.clientSecret);   // gemini secret no longer hardcoded here
   });
+});
+
+it("binds a single Antigravity exchange to its PKCE verifier, state and redirect", async () => {
+  const [{ default: provider }, { generateCodeChallenge }] = await Promise.all([
+    import("../../src/lib/oauth/providers/antigravity.js"),
+    import("../../src/lib/oauth/utils/pkce.js"),
+  ]);
+  const redirect = "http://localhost:20128/callback";
+  const state = "fixture-state";
+  const verifier = "a".repeat(43);
+  const challenge = generateCodeChallenge(verifier);
+  const url = new URL(provider.buildAuthUrl(provider.config, redirect, state, challenge));
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(url.searchParams.get("code_challenge")).toBe(challenge);
+  const tokens = { access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 };
+  const fetchMock = vi.fn().mockResolvedValue(Response.json(tokens));
+  vi.stubGlobal("fetch", fetchMock);
+  const exchange = (callbackUri, proof, callbackState) =>
+    provider.exchangeToken(provider.config, "fixture-code", callbackUri, proof, callbackState);
+  try {
+    await expect(exchange(redirect, verifier, "wrong-state")).rejects.toThrow(/invalid or expired/i);
+    await expect(exchange(redirect + "/wrong", verifier, state)).rejects.toThrow(/invalid or expired/i);
+    await expect(exchange(redirect, "b".repeat(43), state)).rejects.toThrow(/invalid or expired/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(exchange(redirect, verifier, state)).resolves.toEqual(tokens);
+    expect(fetchMock.mock.calls[0][1].body.get("code_verifier")).toBe(verifier);
+    await expect(exchange(redirect, verifier, state)).rejects.toThrow(/invalid or expired/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
