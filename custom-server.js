@@ -152,7 +152,51 @@ http.createServer = (...args) => {
   return server;
 };
 
+const MEMORY_SAMPLE_MS = 1000;
+const MEMORY_LOG_MS = 60 * 1000;
+const MEMORY_HIGH_LOG_MS = 5 * 1000;
+const MEMORY_HIGH_BYTES = 800 * 1024 * 1024;
+
+function readMemory() {
+  const usage = process.memoryUsage();
+  let swap = 0;
+  try {
+    const match = /^VmSwap:\s+(\d+) kB/m.exec(fs.readFileSync("/proc/self/status", "utf8"));
+    if (match) swap = Number(match[1]) * 1024;
+  } catch {
+    /* not Linux */
+  }
+  return { ...usage, swap };
+}
+
+// Short spikes get this process OOM-killed, so sample every second. Each minute log that
+// minute's largest sample; while memory is high log every 5 s, so a kill leaves a trace.
+function createMemorySampler({ read = readMemory, write = console.log, now = Date.now } = {}) {
+  const total = (m) => m.rss + m.swap;
+  const mb = (bytes) => Math.round(bytes / 1048576);
+  let peak = null;
+  let lastMinuteLog = now();
+  let lastHighLog = -Infinity;
+  const log = (label, m) => write(`[MEM] ${label} rss=${mb(m.rss)} swap=${mb(m.swap)} heapUsed=${mb(m.heapUsed)} heapTotal=${mb(m.heapTotal)} external=${mb(m.external)} arrayBuffers=${mb(m.arrayBuffers)} MB`);
+  return () => {
+    const time = now();
+    const current = read();
+    if (!peak || total(current) > total(peak)) peak = current;
+    if (total(current) >= MEMORY_HIGH_BYTES && time - lastHighLog >= MEMORY_HIGH_LOG_MS) {
+      lastHighLog = time;
+      log("high", current);
+    }
+    if (time - lastMinuteLog >= MEMORY_LOG_MS) {
+      lastMinuteLog = time;
+      log("peak", peak);
+      peak = null;
+    }
+  };
+}
+module.exports.__createMemorySampler = createMemorySampler;
+
 if (require.main === module) {
+  setInterval(createMemorySampler(), MEMORY_SAMPLE_MS).unref();
   const standalone = path.join(__dirname, "server.js");
   if (fs.existsSync(standalone)) {
     require(standalone);

@@ -23,6 +23,7 @@ cd "$(dirname "$0")/../tests"
 node ../scripts/check-fetch-web-api.mjs ..
 npx --no-install vitest run \
   unit/app-version.test.js \
+  unit/custom-server-memory-log.test.js \
   unit/test-data-isolation.test.js \
   unit/openai-responses-optional-params.test.js \
   translator/thinking-unified.test.js \
