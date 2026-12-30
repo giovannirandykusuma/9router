@@ -171,25 +171,26 @@ function readMemory() {
 
 // Short spikes get this process OOM-killed, so sample every second. Each minute log that
 // minute's largest sample; while memory is high log every 5 s, so a kill leaves a trace.
-function createMemorySampler({ read = readMemory, write = console.log, now = Date.now } = {}) {
+function createMemorySampler({ read = readMemory, write = console.log, now = () => performance.now() } = {}) {
   const total = (m) => m.rss + m.swap;
   const mb = (bytes) => Math.round(bytes / 1048576);
   let peak = null;
-  let lastMinuteLog = now();
+  let minuteStart = now();
   let lastHighLog = -Infinity;
   const log = (label, m) => write(`[MEM] ${label} rss=${mb(m.rss)} swap=${mb(m.swap)} heapUsed=${mb(m.heapUsed)} heapTotal=${mb(m.heapTotal)} external=${mb(m.external)} arrayBuffers=${mb(m.arrayBuffers)} MB`);
   return () => {
     const time = now();
     const current = read();
+    // Close the ended minute first: a late callback's sample belongs to the next one.
+    if (time - minuteStart >= MEMORY_LOG_MS) {
+      if (peak) log("peak", peak);
+      peak = null;
+      minuteStart += Math.floor((time - minuteStart) / MEMORY_LOG_MS) * MEMORY_LOG_MS;
+    }
     if (!peak || total(current) > total(peak)) peak = current;
     if (total(current) >= MEMORY_HIGH_BYTES && time - lastHighLog >= MEMORY_HIGH_LOG_MS) {
       lastHighLog = time;
       log("high", current);
-    }
-    if (time - lastMinuteLog >= MEMORY_LOG_MS) {
-      lastMinuteLog = time;
-      log("peak", peak);
-      peak = null;
     }
   };
 }
