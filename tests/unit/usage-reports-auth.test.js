@@ -10,6 +10,11 @@ vi.mock('@/lib/db/driver.js', () => ({ getAdapter: mocks.getAdapter }));
 vi.mock('@/lib/usage-reports/executor.js', () => ({ executeReport: mocks.executeReport }));
 vi.mock('@/lib/localDb', () => ({ getSettings: vi.fn(async () => ({ requireLogin: false })) }));
 let GET, EXPORT, createDashboardAuthToken, temp;
+// Session checks read only the revocation list (kv) and the password version (_meta).
+const authGet = (sql) => {
+  if (/FROM (kv|_meta)\b/.test(sql)) return undefined;
+  throw new Error(`Unexpected DB read: ${sql}`);
+};
 const priorDir = process.env.DATA_DIR;
 const priorSecret = process.env.JWT_SECRET;
 beforeAll(async () => {
@@ -27,7 +32,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.getAdapter.mockResolvedValue({ driver: 'node:sqlite' });
+  mocks.getAdapter.mockResolvedValue({ driver: 'node:sqlite', get: authGet });
   mocks.executeReport.mockImplementation(async ({ fullExport }) => new TextEncoder().encode(fullExport ? 'xlsx' : JSON.stringify({ cutoff: 10, summary: { requests: 0 } })));
 });
 function request({ token, bearer, params = 'startDate=2026-01-01&endDate=2026-01-01&timezone=UTC&cutoff=10' } = {}) {
@@ -50,10 +55,11 @@ describe('reports explicit dashboard admin authorization', () => {
   });
   it('rejects expired, wrong signature and correctly signed cookies without authenticated=true', async () => {
     const secret = new TextEncoder().encode(process.env.JWT_SECRET);
-    const tokens = [await createDashboardAuthToken({ authenticated: false }), await createDashboardAuthToken({ authenticated: 'true' }),
-      await new SignJWT({}).setProtectedHeader({ alg: 'HS256' }).setExpirationTime('1h').sign(secret),
-      await new SignJWT({ authenticated: true }).setProtectedHeader({ alg: 'HS256' }).setExpirationTime(1).sign(secret),
-      await new SignJWT({ authenticated: true }).setProtectedHeader({ alg: 'HS256' }).setExpirationTime('1h').sign(new TextEncoder().encode('wrong-secret'))];
+    const sign = (claims, expiry = '1h', key = secret) => new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime(expiry).sign(key);
+    const tokens = [await sign({ authenticated: false }), await sign({ authenticated: 'true' }), await sign({}),
+      await sign({ authenticated: true }, 1),
+      await sign({ authenticated: true }, '1h', new TextEncoder().encode('wrong-secret'))];
     for (const handler of [GET, EXPORT]) for (const token of tokens) expect((await handler(request({ token }))).status).toBe(401);
     expect(mocks.getAdapter).not.toHaveBeenCalled();
   });
@@ -74,7 +80,7 @@ describe('reports explicit dashboard admin authorization', () => {
     const token = await createDashboardAuthToken();
     const { executeReport } = await vi.importActual('@/lib/usage-reports/executor.js');
     const forbidden = vi.fn(() => { throw new Error('Must not access live sql.js data'); });
-    mocks.getAdapter.mockResolvedValue({ driver: 'sql.js', get: forbidden, all: forbidden, raw: { export: forbidden }, flush: forbidden });
+    mocks.getAdapter.mockResolvedValue({ driver: 'sql.js', get: authGet, all: forbidden, raw: { export: forbidden }, flush: forbidden });
     mocks.executeReport.mockImplementation(executeReport);
     for (const handler of [GET, EXPORT]) {
       const response = await handler(request({ token }));
@@ -104,7 +110,9 @@ describe('reports explicit dashboard admin authorization', () => {
     expect(mocks.executeReport).not.toHaveBeenCalled();
     mocks.executeReport.mockRejectedValueOnce(new ReportError('Export exceeds 50000 requests', 413));
     expect((await EXPORT(request({ token }))).status).toBe(413);
-    mocks.getAdapter.mockRejectedValueOnce(new Error('SECRET_SQL_CONNECTION_STRING'));
+    // The session check opens the adapter twice; fail the report's own access.
+    const adapter = await mocks.getAdapter();
+    mocks.getAdapter.mockResolvedValueOnce(adapter).mockResolvedValueOnce(adapter).mockRejectedValueOnce(new Error('SECRET_SQL_CONNECTION_STRING'));
     const error = await GET(request({ token }));
     expect(error.status).toBe(500);
     expect(await error.text()).not.toContain('SECRET');

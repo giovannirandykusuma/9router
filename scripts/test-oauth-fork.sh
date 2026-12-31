@@ -71,6 +71,8 @@ npx --no-install vitest run \
   unit/codex-image-usage-persistence.test.js \
   unit/dashboard-guard.test.js \
   unit/custom-server-peer-headers.test.js \
+  unit/security-6348-6379.test.js \
+  unit/video-create-no-replay.test.js \
   unit/usage-key-breakdown.test.js \
   unit/usage-reports.test.js \
   unit/usage-reports-export.test.js \
