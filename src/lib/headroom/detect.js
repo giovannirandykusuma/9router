@@ -61,9 +61,10 @@ function run(file, args) {
   });
 }
 
-// Dashboard reads start processes only when Headroom is in use or the user asks.
+// Dashboard reads start processes only when Headroom is enabled or the user asks.
+// HEADROOM_URL alone only configures the address (docker-compose.yml sets it).
 export function shouldProbeHeadroom(request, settings) {
-  return settings?.headroomEnabled === true || !!process.env.HEADROOM_URL ||
+  return settings?.headroomEnabled === true ||
     new URL(request.url).searchParams.get("probe") === "1";
 }
 

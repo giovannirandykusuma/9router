@@ -31,6 +31,8 @@ vi.mock("@/lib/db/repos/settingsRepo.js", () => ({
 
 import { GET as status } from "@/app/api/headroom/status/route.js";
 import { GET as extras } from "@/app/api/headroom/extras/route.js";
+import { GET as pxpipeStatus } from "@/app/api/pxpipe/status/route.js";
+import { POST as pxpipeHealth } from "@/app/api/pxpipe/health/route.js";
 
 const get = (handler, path) => handler(new Request(`http://localhost/api/headroom/${path}`)).then((res) => res.json());
 const processes = () => mocks.execSync.mock.calls.length + mocks.execFileSync.mock.calls.length
@@ -50,10 +52,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Headroom dashboard reads", () => {
-  it("answers without a process or a health request while Headroom is disabled", async () => {
+  // docker-compose.yml sets HEADROOM_URL; configuring the URL does not enable Headroom.
+  it.each([
+    ["", "http://localhost:8787"],
+    ["http://headroom:8787", "http://headroom:8787"],
+  ])("answers without a process or a health request while Headroom is disabled (HEADROOM_URL=%j)", async (env, url) => {
+    vi.stubEnv("HEADROOM_URL", env);
+    mocks.settings.headroomUrl = url;
     expect(await get(status, "status")).toMatchObject({
-      probed: false, running: false, installed: false, canStart: false, localUrl: true,
-      url: "http://localhost:8787", approvalRequired: false,
+      probed: false, running: false, installed: false, canStart: false, localUrl: !env,
+      url, approvalRequired: false,
     });
     expect(await get(extras, "extras")).toEqual({
       available: ["code", "ml"], probed: false, installed: false, version: null, extras: { code: false, ml: false },
@@ -64,7 +72,6 @@ describe("Headroom dashboard reads", () => {
 
   it.each([
     ["Headroom is enabled", () => { mocks.settings = { headroomEnabled: true }; }, ""],
-    ["HEADROOM_URL is set", () => vi.stubEnv("HEADROOM_URL", "http://localhost:8787"), ""],
     ["the user asks for a check", () => {}, "?probe=1"],
   ])("probes without a synchronous process when %s", async (_name, setup, query) => {
     setup();
@@ -75,5 +82,11 @@ describe("Headroom dashboard reads", () => {
     expect(mocks.execFile).toHaveBeenCalled();
     expect(mocks.execSync).not.toHaveBeenCalled();
     expect(mocks.execFileSync).not.toHaveBeenCalled();
+  });
+
+  it("starts no process for the PXPIPE checks that run when Token Saver opens", async () => {
+    expect((await pxpipeStatus()).status).toBe(200);
+    expect((await pxpipeHealth()).status).toBe(200);
+    expect(processes()).toBe(0);
   });
 });
