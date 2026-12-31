@@ -73,6 +73,10 @@ npx --no-install vitest run \
   unit/custom-server-peer-headers.test.js \
   unit/security-6348-6379.test.js \
   unit/video-create-no-replay.test.js \
+  unit/headroom-status-no-spawn.test.js \
+  unit/headroom-detect.test.js \
+  unit/deepgram-flux-speech.test.js \
+  unit/opencode-overload-retry.test.js \
   unit/usage-key-breakdown.test.js \
   unit/usage-reports.test.js \
   unit/usage-reports-export.test.js \

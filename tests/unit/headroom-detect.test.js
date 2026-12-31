@@ -1,13 +1,13 @@
 import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 
+// `which` and `python` stand in for the processes started through async execFile.
 const mocks = vi.hoisted(() => ({
-  execSync: vi.fn(() => { throw new Error("not found"); }),
-  execFile: vi.fn(() => ({ toString: () => "[object Object]" })),
-  execFileSync: vi.fn(() => Buffer.from(JSON.stringify([
+  which: vi.fn(() => { throw new Error("not found"); }),
+  python: vi.fn(() => JSON.stringify([
     { name: "headroom-ai", version: "0.26.0" },
     { name: "tree-sitter", version: "0.25.0" },
-  ]))),
+  ])),
 }));
 
 const realpathSync = vi.hoisted(() => vi.fn(() => { throw new Error("not found"); }));
@@ -15,9 +15,13 @@ const realpathSync = vi.hoisted(() => vi.fn(() => { throw new Error("not found")
 vi.mock("node:fs", () => ({ realpathSync }));
 
 vi.mock("child_process", () => ({
-  execSync: mocks.execSync,
-  execFile: mocks.execFile,
-  execFileSync: mocks.execFileSync,
+  execFile: (file, args, options, done) => {
+    try {
+      done(null, args[0] === "headroom" ? mocks.which(file) : mocks.python(file, args, options));
+    } catch (error) {
+      done(error);
+    }
+  },
 }));
 
 import { findPython310, getHeadroomStatus, getInstalledHeadroomExtras, isLoopbackHeadroomUrl } from "../../src/lib/headroom/detect.js";
@@ -28,10 +32,10 @@ afterEach(() => {
 });
 
 describe("headroom detect", () => {
-  it("detects installed headroom version and extras from pip list", () => {
-    const result = getInstalledHeadroomExtras("python3");
+  it("detects installed headroom version and extras from pip list", async () => {
+    const result = await getInstalledHeadroomExtras("python3");
 
-    expect(mocks.execFileSync).toHaveBeenCalledWith(
+    expect(mocks.python).toHaveBeenCalledWith(
       "python3",
       ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
       expect.objectContaining({ windowsHide: true, timeout: 8000 }),
@@ -43,23 +47,23 @@ describe("headroom detect", () => {
     });
   });
 
-  it("prefers the interpreter that actually has headroom-ai installed", () => {
+  it("prefers the interpreter that actually has headroom-ai installed", async () => {
     const dir = path.join("/opt", "hr", "bin");
     const binPython = path.join(dir, process.platform === "win32" ? "python.exe" : "python3");
-    mocks.execSync.mockReturnValue(Buffer.from(path.join(dir, "headroom")));
-    mocks.execFileSync.mockImplementation((py, args) => {
+    mocks.which.mockReturnValue(Buffer.from(path.join(dir, "headroom")));
+    mocks.python.mockImplementation((py, args) => {
       if (args[0] === "--version") return Buffer.from("Python 3.13.0");
       if (args.join(" ") === "-m pip show headroom-ai") {
         if (py === binPython) return Buffer.from("Name: headroom-ai\nVersion: 0.26.0\n");
         throw new Error(`not installed in ${py}`);
       }
-      throw new Error(`unexpected execFileSync: ${py} ${args.join(" ")}`);
+      throw new Error(`unexpected process: ${py} ${args.join(" ")}`);
     });
 
-    expect(findPython310()).toBe(binPython);
+    expect(await findPython310()).toBe(binPython);
   });
 
-  it("uses the pipx environment behind the Headroom executable symlink", () => {
+  it("uses the pipx environment behind the Headroom executable symlink", async () => {
     const link = path.join("/home/router", ".local", "bin", "headroom");
     const pipxBinary = path.join("/home/router", "pipx homes", "headroom-ai", "bin", "headroom");
     const pipxPython = path.join(path.dirname(pipxBinary), process.platform === "win32" ? "python.exe" : "python3");
@@ -67,8 +71,8 @@ describe("headroom detect", () => {
       expect(bin).toBe(link);
       return pipxBinary;
     });
-    mocks.execSync.mockReturnValue(Buffer.from(link));
-    mocks.execFileSync.mockImplementation((candidate, args) => {
+    mocks.which.mockReturnValue(Buffer.from(link));
+    mocks.python.mockImplementation((candidate, args) => {
       if (args[0] === "--version") return Buffer.from("Python 3.13.0");
       if (candidate === pipxPython && args.join(" ") === "-m pip show headroom-ai") {
         return Buffer.from("Name: headroom-ai\nVersion: 0.26.0\n");
@@ -76,16 +80,16 @@ describe("headroom detect", () => {
       throw new Error("headroom-ai not installed in this interpreter");
     });
 
-    expect(findPython310()).toBe(pipxPython);
-    expect(mocks.execFileSync).toHaveBeenLastCalledWith(
+    expect(await findPython310()).toBe(pipxPython);
+    expect(mocks.python).toHaveBeenLastCalledWith(
       pipxPython, ["-m", "pip", "show", "headroom-ai"], expect.any(Object)
     );
   });
 
   it("keeps top-level installed flag true when extras are readable", async () => {
     global.fetch = vi.fn(async () => new Response("ok", { status: 200 }));
-    mocks.execSync.mockReturnValue(Buffer.from("C:/Python/Scripts/headroom.exe\n"));
-    mocks.execFileSync.mockImplementation((py, args) => {
+    mocks.which.mockReturnValue(Buffer.from("C:/Python/Scripts/headroom.exe\n"));
+    mocks.python.mockImplementation((py, args) => {
       if (args[0] === "--version" && (py === "python3" || py === "python")) {
         return Buffer.from("Python 3.13.0");
       }
@@ -95,7 +99,7 @@ describe("headroom detect", () => {
         { name: "headroom-ai", version: "0.26.0" },
         { name: "tree-sitter", version: "0.25.0" },
       ]));
-      throw new Error(`unexpected execFileSync: ${py} ${args.join(" ")}`);
+      throw new Error(`unexpected process: ${py} ${args.join(" ")}`);
     });
 
     const status = await getHeadroomStatus("http://localhost:8787");
@@ -107,11 +111,8 @@ describe("headroom detect", () => {
 
   it("treats a reachable external proxy as running without local CLI", async () => {
     global.fetch = vi.fn(async () => new Response("ok", { status: 200 }));
-    mocks.execSync.mockImplementation((cmd) => {
-      if (String(cmd).includes("where") || String(cmd).includes("which")) throw new Error("not found");
-      throw new Error("unexpected execSync");
-    });
-    mocks.execFileSync.mockImplementation(() => { throw new Error("pip unavailable"); });
+    mocks.which.mockImplementation(() => { throw new Error("not found"); });
+    mocks.python.mockImplementation(() => { throw new Error("pip unavailable"); });
 
     const status = await getHeadroomStatus("http://headroom:8787");
 

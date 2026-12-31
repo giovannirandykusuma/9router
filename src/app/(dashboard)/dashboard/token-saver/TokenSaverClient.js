@@ -314,11 +314,13 @@ export default function TokenSaverClient() {
     patchSetting({ cavemanEnabled: value });
   };
 
-  const refreshHeadroomStatus = useCallback(async () => {
+  // Checking runs python/pip on the server, so page open passes probe: false and
+  // the server then checks only when Headroom is enabled.
+  const refreshHeadroomStatus = useCallback(async ({ probe = true } = {}) => {
     const id = ++headroomRequest.current;
     setHeadroomStatus((s) => ({ ...s, loading: true }));
     try {
-      const res = await fetch("/api/headroom/status", {
+      const res = await fetch(`/api/headroom/status${probe ? "?probe=1" : ""}`, {
         headers: { "Cache-Control": "no-store" },
       });
       const data = await res.json();
@@ -336,29 +338,9 @@ export default function TokenSaverClient() {
         setPendingExtras([]);
         return;
       }
-      try {
-        const er = await fetch("/api/headroom/extras", {
-          headers: { "Cache-Control": "no-store" },
-        });
-        if (!er.ok) throw new Error("extras status failed");
-        const ed = await er.json();
-        setHeadroomExtras((s) => ({
-          ...s,
-          version: ed.version ?? null,
-          extras: ed.extras || { code: false, ml: false },
-          available: ed.available || ["code", "ml"],
-          loading: false,
-        }));
-        setPendingExtras([]);
-      } catch {
-        setHeadroomExtras({
-          version: null,
-          extras: { code: false, ml: false },
-          available: ["code", "ml"],
-          loading: false,
-        });
-        setPendingExtras([]);
-      }
+      // The status answer already carries the version and extras.
+      setHeadroomExtras((s) => ({ ...s, version: data.version ?? null, extras: data.extras, loading: false }));
+      setPendingExtras([]);
     } catch (error) {
       if (id !== headroomRequest.current) return;
       setHeadroomStatus({ running: false, localUrl: false, loading: false, error: error.message });
@@ -384,7 +366,7 @@ export default function TokenSaverClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Unable to save Headroom settings");
       if (!approve) setHeadroomEnabled(!!data.headroomEnabled);
-      if (approve || "headroomUrl" in patch) await refreshHeadroomStatus();
+      if (approve || "headroomUrl" in patch || patch.headroomEnabled) await refreshHeadroomStatus();
     } catch (error) {
       setHeadroomActionError(error.message);
       if (approve) await refreshHeadroomStatus();
@@ -659,7 +641,7 @@ export default function TokenSaverClient() {
           setReaAllowEnabled(!!data.reaAllowEnabled);
           setPxpipeEnabled(!!data.pxpipeEnabled);
           if (typeof data.pxpipeMinChars === "number") setPxpipeMinChars(data.pxpipeMinChars);
-          refreshHeadroomStatus();
+          refreshHeadroomStatus({ probe: false });
           // PRD: run the PXPIPE health check automatically when the page opens
           refreshPxpipeStatus().then(runPxpipeHealth);
         }
@@ -678,6 +660,8 @@ export default function TokenSaverClient() {
     : headroomBlocked ? (headroomStatus.url ? "Approval required" : "Invalid URL")
     : headroomStatus.loading
     ? "Checking…"
+    : headroomStatus.probed === false
+    ? "Not checked"
     : headroomRunning
       ? "Running"
       : headroomStatus.localUrl !== false && !headroomStatus.installed
@@ -761,7 +745,10 @@ export default function TokenSaverClient() {
               </span>
               <button
                 type="button"
-                onClick={() => setShowHeadroomInstallModal(true)}
+                onClick={() => {
+                  setShowHeadroomInstallModal(true);
+                  if (headroomStatus.probed === false) refreshHeadroomStatus();
+                }}
                 className="text-xs text-primary underline hover:opacity-80"
               >
                 {headroomRunning ? "Manage" : "Setup"}

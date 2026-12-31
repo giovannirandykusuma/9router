@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { isHeadroomInstallLog, requireHeadroomExtrasAccess } from "@/dashboardGuard";
-import { findPython310, getInstalledHeadroomExtras, HEADROOM_COMPRESSION_EXTRAS } from "@/lib/headroom/detect";
+import { getSettings } from "@/lib/localDb";
+import {
+  findPython310, getInstalledHeadroomExtras, HEADROOM_COMPRESSION_EXTRAS, shouldProbeHeadroom, unprobedHeadroomExtras,
+} from "@/lib/headroom/detect";
 import { installHeadroomExtras, uninstallHeadroomExtras, getInstallLogTail } from "@/lib/headroom/process";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +19,9 @@ export async function GET(request) {
     const denied = await requireHeadroomExtrasAccess(request);
     if (denied) return denied;
     if (isHeadroomInstallLog(request)) return reply({ log: getInstallLogTail() });
-    const status = getInstalledHeadroomExtras(findPython310());
+    const status = shouldProbeHeadroom(request, await getSettings())
+      ? { ...await getInstalledHeadroomExtras(await findPython310()), probed: true }
+      : unprobedHeadroomExtras();
     return reply({ available: HEADROOM_COMPRESSION_EXTRAS, ...status });
   } catch {
     return reply({ error: "Unable to read Headroom package information" }, 500);

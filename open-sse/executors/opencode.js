@@ -8,6 +8,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
+import { readCatalogText } from "../utils/catalogResponse.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
   normalizeResponsesInput,
@@ -34,6 +35,8 @@ const OPENCODE_OVERLOAD_ATTEMPTS = 8;
 const OPENCODE_OVERLOAD_BASE_MS = 800;
 const OPENCODE_OVERLOAD_MAX_MS = 4000;
 const OPENCODE_OVERLOAD_RE = /overloaded/i;
+const OPENCODE_MAX_ERROR_BYTES = 64 * 1024;
+const OPENCODE_UNREADABLE_429 = JSON.stringify({ error: { type: "rate_limit_error", message: "OpenCode returned 429 with an unreadable error body" } });
 
 /**
  * Classify a gated free-lane rejection:
@@ -41,17 +44,25 @@ const OPENCODE_OVERLOAD_RE = /overloaded/i;
  * - "session":  any other 429 (FreeUsageLimitError) or 403, which can mean the
  *               session id itself is spent or flagged.
  * - null:       anything else.
+ * A 429 body is read once, up to the limit, and put back on `result.response`.
  */
-async function classifyRejection(response) {
+async function classifyRejection(result) {
+  const response = result?.response;
   const status = response?.status;
   if (status !== 429 && status !== 403) return null;
   if (status === 403) return "session";
+  let text;
   try {
-    // Preserve the body so a non-retryable quota response reaches the caller intact.
-    return OPENCODE_OVERLOAD_RE.test(await response.clone().text()) ? "overload" : "quota";
+    text = await readCatalogText(response, OPENCODE_MAX_ERROR_BYTES);
   } catch {
-    return "quota";
+    // Too large or cut off: treat it as a quota rejection.
+    text = OPENCODE_UNREADABLE_429;
   }
+  const headers = new Headers(response.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  result.response = new Response(text, { status, statusText: response.statusText, headers });
+  return OPENCODE_OVERLOAD_RE.test(text) ? "overload" : "quota";
 }
 
 function sleep(ms, signal) {
@@ -487,12 +498,12 @@ export class OpenCodeExecutor extends BaseExecutor {
 
     // The free lane sheds load with 429 "The inference service is overloaded.
     // Please try again later." even after the request passes the TLS gate, and
-    // the OpenCode CLI retries it. Match that behaviour here: inspect a clone of
-    // the body (a stream, so never read the original), retry transient overloads
-    // with backoff, and hand back every other response untouched.
+    // the OpenCode CLI retries it. Match that behaviour here: read the
+    // bounded 429 body once, retry transient overloads with backoff, and hand
+    // back every other response with its body intact.
     for (let attempt = 1; ; attempt++) {
       const result = await run();
-      const rejection = await classifyRejection(result?.response);
+      const rejection = await classifyRejection(result);
       if (rejection === "session") {
         // A client-supplied native session is not ours to replace; this only
         // drops ids we minted, so the next request starts on a fresh one.
@@ -506,8 +517,6 @@ export class OpenCodeExecutor extends BaseExecutor {
       if (rejection !== "overload" || attempt >= OPENCODE_OVERLOAD_ATTEMPTS || args.signal?.aborted) {
         return result;
       }
-      // Release the discarded 429 instead of leaving its stream half-read.
-      result.response.body?.cancel?.().catch?.(() => {});
       args.log?.debug?.("RETRY", `OpenCode free lane overloaded, retry ${attempt}/${OPENCODE_OVERLOAD_ATTEMPTS - 1}`);
       const backoff = Math.min(OPENCODE_OVERLOAD_BASE_MS * attempt, OPENCODE_OVERLOAD_MAX_MS);
       await sleep(backoff + Math.random() * 250, args.signal);

@@ -1,4 +1,4 @@
-import { execFileSync, execSync } from "child_process";
+import { execFile } from "child_process";
 import { realpathSync } from "node:fs";
 import path from "path";
 
@@ -46,15 +46,42 @@ const PYTHON_CANDIDATES = ["python3.13", "python3.12", "python3.11", "python3.10
 const MIN_VERSION = [3, 10];
 const HEADROOM_HEALTH_TIMEOUT_MS = 1500;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+const NOT_INSTALLED = { installed: false, version: null, extras: { code: false, ml: false } };
+
+// Async on purpose: a probe runs several python/pip processes, and a synchronous
+// child would stall every request the gateway is serving.
+function run(file, args) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, args, {
+      windowsHide: true,
+      timeout: HEADROOM_PIP_TIMEOUT_MS,
+      env: { ...process.env, PATH: EXTENDED_PATH },
+    }, (error, stdout) => (error ? reject(error) : resolve(String(stdout).trim())));
+    child?.stdin?.end();
+  });
+}
+
+// Dashboard reads start processes only when Headroom is in use or the user asks.
+export function shouldProbeHeadroom(request, settings) {
+  return settings?.headroomEnabled === true || !!process.env.HEADROOM_URL ||
+    new URL(request.url).searchParams.get("probe") === "1";
+}
+
+export function unprobedHeadroomStatus(url) {
+  return {
+    ...NOT_INSTALLED, probed: false, path: null, running: false, python: null,
+    localUrl: isLoopbackHeadroomUrl(url), canStart: false,
+  };
+}
+
+export function unprobedHeadroomExtras() {
+  return { ...NOT_INSTALLED, probed: false };
+}
 
 // Detect whether the headroom CLI is installed and where its binary lives.
-export function findHeadroomBinary() {
+export async function findHeadroomBinary() {
   try {
-    const out = execSync(`${WHICH_CMD} headroom`, {
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      env: { ...process.env, PATH: EXTENDED_PATH },
-    }).toString().trim();
+    const out = await run(WHICH_CMD, ["headroom"]);
     // Windows `where` may return multiple lines — take the first.
     return out ? out.split(/\r?\n/)[0].trim() : null;
   } catch {
@@ -70,9 +97,8 @@ export function findHeadroomBinary() {
 // installed anywhere (needed for the initial install).
 // Start next to the real executable (pipx exposes it through a symlink),
 // then check the launcher directory, EXTRA_BINS, and PATH.
-function pythonCandidates() {
+function pythonCandidates(bin) {
   const list = [];
-  const bin = findHeadroomBinary();
   if (bin) {
     const launcherDir = path.dirname(bin);
     const dirs = [launcherDir];
@@ -95,28 +121,18 @@ function pythonCandidates() {
   return list;
 }
 
-export function findPython310() {
+export async function findPython310() {
   let fallback = null;
-  for (const candidate of pythonCandidates()) {
+  for (const candidate of pythonCandidates(await findHeadroomBinary())) {
     try {
-      const ver = execFileSync(candidate, ["--version"], {
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-        timeout: HEADROOM_PIP_TIMEOUT_MS,
-        env: { ...process.env, PATH: EXTENDED_PATH },
-      }).toString().trim();
+      const ver = await run(candidate, ["--version"]);
       const match = ver.match(/(\d+)\.(\d+)/);
       if (!match) continue;
       const [major, minor] = [parseInt(match[1], 10), parseInt(match[2], 10)];
       if (!(major > MIN_VERSION[0] || (major === MIN_VERSION[0] && minor >= MIN_VERSION[1]))) continue;
       if (!fallback) fallback = candidate;
       try {
-        execFileSync(candidate, ["-m", "pip", "show", "headroom-ai"], {
-          stdio: ["ignore", "pipe", "ignore"],
-          windowsHide: true,
-          timeout: HEADROOM_PIP_TIMEOUT_MS,
-          env: { ...process.env, PATH: EXTENDED_PATH },
-        });
+        await run(candidate, ["-m", "pip", "show", "headroom-ai"]);
         return candidate;
       } catch {
         // Keep scanning until an interpreter that sees headroom-ai is found.
@@ -155,13 +171,14 @@ export function isLoopbackHeadroomUrl(url) {
 
 // Aggregate status for the dashboard: installed, running, python interpreter.
 export async function getHeadroomStatus(url, fetchImpl = fetch) {
-  const path = findHeadroomBinary();
-  const python = findPython310();
+  const path = await findHeadroomBinary();
+  const python = await findPython310();
   const installed = Boolean(path);
   const running = await probeProxyRunning(url, fetchImpl);
   const localUrl = isLoopbackHeadroomUrl(url);
-  const extrasStatus = installed ? getInstalledHeadroomExtras(python) : { installed: false, version: null, extras: { code: false, ml: false } };
+  const extrasStatus = installed ? await getInstalledHeadroomExtras(python) : NOT_INSTALLED;
   return {
+    probed: true,
     installed,
     path,
     running,
@@ -178,20 +195,15 @@ export async function getHeadroomStatus(url, fetchImpl = fetch) {
 // call is enough to answer both questions.
 //
 // Returns: { installed: bool, version: string|null, extras: { code, ml } }
-export function getInstalledHeadroomExtras(python) {
-  const py = python || findPython310();
-  if (!py) return { installed: false, version: null, extras: { code: false, ml: false } };
+export async function getInstalledHeadroomExtras(python) {
+  const py = python || await findPython310();
+  if (!py) return NOT_INSTALLED;
   try {
-    const out = execFileSync(py, ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"], {
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      timeout: HEADROOM_PIP_TIMEOUT_MS,
-      env: { ...process.env, PATH: EXTENDED_PATH },
-    }).toString();
+    const out = await run(py, ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"]);
     const packages = JSON.parse(out);
     const names = new Set(packages.map((p) => String(p.name || "").toLowerCase()));
     const installed = names.has("headroom-ai");
-    if (!installed) return { installed: false, version: null, extras: { code: false, ml: false } };
+    if (!installed) return NOT_INSTALLED;
     const version = packages.find((p) => p.name?.toLowerCase() === "headroom-ai")?.version || null;
     const extras = {};
     for (const extra of HEADROOM_COMPRESSION_EXTRAS) {
@@ -199,6 +211,6 @@ export function getInstalledHeadroomExtras(python) {
     }
     return { installed: true, version, extras };
   } catch {
-    return { installed: false, version: null, extras: { code: false, ml: false } };
+    return NOT_INSTALLED;
   }
 }

@@ -16,6 +16,36 @@ function checkDecodedBytes(text, maxBytes) {
   }
 }
 
+// Read a binary body, stopping (and cancelling the transfer) at the limit.
+export async function readResponseBytes(response, maxBytes) {
+  checkContentLength(response, maxBytes);
+  const chunks = [];
+  await readLimited(response, maxBytes, (chunk) => chunks.push(chunk));
+  return Buffer.concat(chunks);
+}
+
+async function readLimited(response, maxBytes, onChunk) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        // Cancel the decoded stream and its underlying transfer. Don't wait for
+        // a potentially stalled transport before returning the failure.
+        void reader.cancel().catch(() => {});
+        throw new CatalogResponseTooLarge("Decoded provider response exceeds the byte limit");
+      }
+      onChunk(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Fetch exposes decoded chunks, so compressed responses cannot bypass the limit.
 export async function readCatalogText(response, maxBytes = MAX_CATALOG_RESPONSE_BYTES) {
   checkContentLength(response, maxBytes);
@@ -26,26 +56,10 @@ export async function readCatalogText(response, maxBytes = MAX_CATALOG_RESPONSE_
     checkDecodedBytes(text, maxBytes);
     return text;
   }
-  const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let bytes = 0;
   let text = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > maxBytes) {
-        // Cancel the decoded stream and its underlying transfer. Don't wait for
-        // a potentially stalled transport before returning the failure.
-        void reader.cancel().catch(() => {});
-        throw new CatalogResponseTooLarge("Decoded provider catalog exceeds the byte limit");
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
-  }
+  await readLimited(response, maxBytes, (chunk) => { text += decoder.decode(chunk, { stream: true }); });
+  return text + decoder.decode();
 }
 
 export async function readCatalogJson(response, maxBytes = MAX_CATALOG_RESPONSE_BYTES) {

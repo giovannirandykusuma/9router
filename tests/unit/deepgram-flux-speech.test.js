@@ -129,3 +129,36 @@ it("refuses a JSON acknowledgement instead of audio", async () => {
   fetchAudio.mockResolvedValueOnce(Response.json({ request_id: "test" }));
   expect((await speech()).status).toBe(502);
 });
+
+// An endless body: counts what is read and records cancellation.
+function endless(type, chunk = 1024 * 1024) {
+  const seen = { bytes: 0, cancelled: false };
+  const body = new ReadableStream({
+    pull(controller) {
+      seen.bytes += chunk;
+      if (seen.bytes > 64 * 1024 * 1024) return controller.close();
+      controller.enqueue(new Uint8Array(chunk));
+    },
+    cancel() { seen.cancelled = true; },
+  });
+  return { seen, response: (headers = {}) => new Response(body, { headers: { "Content-Type": type, ...headers } }) };
+}
+
+it("stops reading oversized audio at 25 MiB and reports it", async () => {
+  const { seen, response } = endless("audio/mpeg");
+  fetchAudio.mockResolvedValueOnce(response());
+  const res = await speech();
+  expect(res.status).toBe(413);
+  expect(await res.text()).toContain("25 MiB");
+  expect(seen.cancelled).toBe(true);
+  expect(seen.bytes).toBeLessThanOrEqual(27 * 1024 * 1024);
+  expect(fetchAudio).toHaveBeenCalledOnce();
+});
+
+it("rejects a declared oversized audio body without reading it", async () => {
+  const { seen, response } = endless("audio/mpeg");
+  fetchAudio.mockResolvedValueOnce(response({ "Content-Length": String(26 * 1024 * 1024) }));
+  expect((await speech()).status).toBe(413);
+  expect(seen.cancelled).toBe(true);
+  expect(seen.bytes).toBeLessThanOrEqual(1024 * 1024);
+});

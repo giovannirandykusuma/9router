@@ -105,6 +105,41 @@ describe("OpenCodeExecutor overload retry", () => {
     expect(result.response.status).toBe(429);
   });
 
+  it("returns the quota body and headers intact without cloning the stream", async () => {
+    const first = upstream(429, FREE_USAGE);
+    first.response.headers.set("retry-after", "30");
+    const clone = vi.spyOn(first.response, "clone");
+    baseExecuteMock.mockResolvedValueOnce(first);
+
+    const { response } = await run(new OpenCodeExecutor("opencode", {}));
+
+    expect(clone).not.toHaveBeenCalled();
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(await response.text()).toBe(FREE_USAGE);
+  });
+
+  it("stops reading a 429 body at 64 KiB and returns a bounded error", async () => {
+    let bytes = 0;
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        bytes += 16 * 1024;
+        if (bytes > 4 * 1024 * 1024) return controller.close();
+        controller.enqueue(new Uint8Array(16 * 1024).fill(97));
+      },
+      cancel() { cancelled = true; },
+    });
+    baseExecuteMock.mockResolvedValueOnce({ response: new Response(body, { status: 429 }) });
+
+    const { response } = await run(new OpenCodeExecutor("opencode", {}));
+
+    expect(baseExecuteMock).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(429);
+    expect((await response.text()).length).toBeLessThan(1024);
+    expect(cancelled).toBe(true);
+    expect(bytes).toBeLessThanOrEqual(112 * 1024);
+  });
+
   it("does not retry other upstream failures", async () => {
     baseExecuteMock.mockResolvedValue(upstream(500, '{"error":"boom"}'));
 

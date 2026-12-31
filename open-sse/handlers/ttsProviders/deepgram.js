@@ -1,10 +1,11 @@
-import { Buffer } from "node:buffer";
 import { FETCH_CONNECT_TIMEOUT_MS, HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
+import { CatalogResponseTooLarge, readResponseBytes } from "../../utils/catalogResponse.js";
 import { createErrorResult } from "../../utils/error.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 
 const { baseUrl, auraUrl, maxCharacters } = PROVIDER_MEDIA.deepgram.ttsConfig;
+const MAX_AUDIO_MIB = 25;
 const invalid = (message) => createErrorResult(HTTP_STATUS.BAD_REQUEST, message);
 
 function validSpeed(speed, english) {
@@ -63,7 +64,7 @@ async function synthesize(text, model, credentials, responseFormat, { options = 
       return createErrorResult(upstream.status >= 400 ? upstream.status : HTTP_STATUS.BAD_GATEWAY,
         "Deepgram did not return speech audio");
     }
-    const audio = Buffer.from(await upstream.arrayBuffer());
+    const audio = await readResponseBytes(upstream, MAX_AUDIO_MIB * 1024 * 1024);
     if (!audio.length) return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Deepgram returned empty audio");
     if (responseFormat === "json") return { base64: audio.toString("base64"), format: "mp3" };
     return {
@@ -72,7 +73,11 @@ async function synthesize(text, model, credentials, responseFormat, { options = 
         headers: { "Content-Type": expected[0], "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" },
       }),
     };
-  } catch {
+  } catch (error) {
+    // 413 is terminal: another account would bill the same oversized audio again.
+    if (error instanceof CatalogResponseTooLarge) {
+      return createErrorResult(HTTP_STATUS.PAYLOAD_TOO_LARGE, `Deepgram audio exceeds ${MAX_AUDIO_MIB} MiB. Send shorter input.`);
+    }
     if (signal?.aborted) return createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "Speech request cancelled");
     return createErrorResult(timeout.aborted ? HTTP_STATUS.GATEWAY_TIMEOUT : HTTP_STATUS.BAD_GATEWAY,
       "Deepgram speech request failed");

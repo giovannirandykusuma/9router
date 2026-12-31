@@ -54,7 +54,7 @@ function extrasProxyArgs({ codeAware, kompress } = {}) {
 
 export async function startHeadroomProxy({ port = DEFAULT_PORT, codeAware = false, kompress = true } = {}) {
   const safePort = Number(port) > 0 && Number(port) < 65536 ? Number(port) : DEFAULT_PORT;
-  const binary = findHeadroomBinary();
+  const binary = await findHeadroomBinary();
   if (!binary) {
     const err = new Error("Headroom CLI not installed");
     err.code = "NOT_INSTALLED";
@@ -165,13 +165,13 @@ export function getHeadroomLogTail(maxLines = 200) {
 // already present.
 export async function installHeadroomExtras(extras = []) {
   const requested = Array.isArray(extras) ? extras.filter((e) => HEADROOM_COMPRESSION_EXTRAS.includes(e)) : [];
-  const py = findPython310();
+  const py = await findPython310();
   if (!py) {
     const err = new Error("Python >= 3.10 not found");
     err.code = "NO_PYTHON";
     throw err;
   }
-  if (!findHeadroomBinary()) {
+  if (!await findHeadroomBinary()) {
     const err = new Error("headroom-ai not installed (run `pip install headroom-ai[proxy]` first)");
     err.code = "NOT_INSTALLED";
     throw err;
@@ -194,10 +194,10 @@ export async function installHeadroomExtras(extras = []) {
 
   return new Promise((resolve, reject) => {
     child.once("error", (e) => { fs.closeSync(outFd); reject(e); });
-    child.once("exit", (code) => {
+    child.once("exit", async (code) => {
       fs.closeSync(outFd);
       if (code === 0) {
-        const status = getInstalledHeadroomExtras(py);
+        const status = await getInstalledHeadroomExtras(py);
         resolve({ success: true, code, spec, extras: requested, ...status });
       } else {
         const err = new Error(`pip install exited with code=${code} — see headroom/install.log`);
@@ -212,7 +212,7 @@ export async function installHeadroomExtras(extras = []) {
 // huggingface-hub). `headroom-ai` base and the `proxy` extra are never removed.
 export async function uninstallHeadroomExtras(extras = []) {
   const requested = Array.isArray(extras) ? extras.filter((e) => HEADROOM_COMPRESSION_EXTRAS.includes(e)) : [];
-  const py = findPython310();
+  const py = await findPython310();
   if (!py) {
     const err = new Error("Python >= 3.10 not found");
     err.code = "NO_PYTHON";
@@ -236,10 +236,10 @@ export async function uninstallHeadroomExtras(extras = []) {
 
   return new Promise((resolve, reject) => {
     child.once("error", (e) => { fs.closeSync(outFd); reject(e); });
-    child.once("exit", (code) => {
+    child.once("exit", async (code) => {
       fs.closeSync(outFd);
       if (code === 0) {
-        const status = getInstalledHeadroomExtras(py);
+        const status = await getInstalledHeadroomExtras(py);
         resolve({ success: true, code, removed: pkgs, extras: requested, ...status });
       } else {
         const err = new Error(`pip uninstall exited with code=${code} — see headroom/install.log`);

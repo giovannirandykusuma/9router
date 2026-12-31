@@ -4,6 +4,8 @@
 - **Catalog refresh**: models.dev can now refresh feeds up to 16 MiB. Larger feeds are logged and the last saved catalog stays in use. Kiro and ElevenLabs catalog reads now have byte limits.
 - **Claude prompt caching**: the conversation-tail cache breakpoint now uses the 1-hour TTL (`{"type":"ephemeral","ttl":"1h"}`) in `prepareClaudeRequest`, `anchorClaudeCache` and the OpenAI→Claude translator, matching the system and last-tool breakpoints, so an agent session that pauses 5–60 minutes still reads its cache. Cost: a 1h cache write is billed at 2x base input (5m: 1.25x); reads are unchanged at 0.1x. At most 3 breakpoints are sent (limit 4) and all share one TTL, so Anthropic's longer-before-shorter ordering rule holds. Other providers are unchanged: OpenAI's `prompt_cache_retention` defaults to `24h` already for non-ZDR orgs, Codex rejects the field, and Gemini has no per-request retention field.
 - **OpenCode catalog**: the model picker keeps the byte limit on the OpenCode catalog read after upstream moved that fetcher.
+- **Token Saver**: opening the page no longer runs python or pip while Headroom is off, and Headroom checks no longer block other requests.
+- **Bounded reads**: Deepgram speech stops at 25 MiB with an error, and OpenCode 429 bodies are read up to 64 KiB without a second copy.
 
 # v0.6.13 (2026-12-31)
 

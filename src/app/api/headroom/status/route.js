@@ -3,7 +3,7 @@ import { fetch as directFetch } from "undici";
 import { isLocalDashboardRequest, requireDashboardApiAccess } from "@/dashboardGuard";
 import { getSettings } from "@/lib/localDb";
 import { approveCurrentHeadroomUrl, approvedHeadroomUrl, configuredHeadroomUrl, DEFAULT_HEADROOM_URL } from "@/lib/db/repos/settingsRepo.js";
-import { getHeadroomStatus } from "@/lib/headroom/detect";
+import { getHeadroomStatus, shouldProbeHeadroom, unprobedHeadroomStatus } from "@/lib/headroom/detect";
 import { getManagedPid } from "@/lib/headroom/process";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +25,9 @@ export async function GET(request) {
     if (!url || !await approvedHeadroomUrl(url)) {
       return reply({ ...info, approvalRequired: true, running: false, canStart: false, localUrl: false });
     }
-    const status = await getHeadroomStatus(url, directFetch);
+    const status = shouldProbeHeadroom(request, settings)
+      ? await getHeadroomStatus(url, directFetch)
+      : unprobedHeadroomStatus(url);
     return reply({ ...status, ...info, approvalRequired: false, managedPid: getManagedPid() });
   } catch {
     return reply({ error: "Unable to check Headroom status" }, 500);
