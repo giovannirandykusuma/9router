@@ -77,6 +77,20 @@ function startBackgroundTokenRefreshFromCustomServer() {
     });
 }
 
+// Strip framework control headers before Next.js sees HTTP or upgrade requests.
+function sanitizeRequest(req) {
+  const { headers } = req;
+  delete headers["x-prerender-revalidate"];
+  delete headers["x-prerender-revalidate-if-generated"];
+  delete headers["x-middleware-subrequest"];
+
+  const socketIp = req.socket?.remoteAddress || "";
+  const isLoopbackProxy = socketIp === "127.0.0.1" || socketIp === "::1" || socketIp === "::ffff:127.0.0.1";
+  const viaProxy = !!(headers["x-forwarded-for"] || headers["x-real-ip"]);
+  if (!isLoopbackProxy || viaProxy) delete headers["x-9r-cli-token"];
+  return { socketIp, viaProxy };
+}
+
 // Wrap Next standalone HTTP server: derive client IP from the TCP socket
 // (unspoofable) and strip client-supplied forwarding headers so downstream
 // rate-limiting keys on the real peer address instead of attacker-controlled XFF.
@@ -85,10 +99,9 @@ http.createServer = (...args) => {
   const rest = args.filter((a) => typeof a !== "function");
   if (!handler) return origCreate(...args);
   const wrapped = (req, res) => {
-    const socketIp = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : "";
+    const { socketIp, viaProxy } = sanitizeRequest(req);
     const xff = req.headers["x-forwarded-for"];
     const xRealIp = req.headers["x-real-ip"];
-    const viaProxy = !!(xff || xRealIp);
     const ip = resolveClientIp(socketIp, xRealIp, xff);
     delete req.headers["x-9r-real-ip"];
     delete req.headers["x-forwarded-for"];
@@ -107,6 +120,7 @@ http.createServer = (...args) => {
   // JBR 25 sends h2c upgrades that the HTTP/1.1 server would otherwise close.
   server.emit = function (event, ...eventArgs) {
     const [req, socket, head] = eventArgs;
+    if (event === "upgrade") sanitizeRequest(req);
     if (event !== "upgrade" || String(req.headers.upgrade || "").toLowerCase() !== "h2c") {
       return origEmit.call(this, event, ...eventArgs);
     }

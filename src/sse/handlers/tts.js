@@ -79,7 +79,7 @@ export async function handleTts(request) {
     return handleComboChat({
       body,
       models: activeModels,
-      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, keyAccess),
+      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, request, settings, keyAccess),
       log,
       comboName: modelStr,
       comboStrategy,
@@ -87,10 +87,10 @@ export async function handleTts(request) {
     });
   }
 
-  return handleSingleModelTts(body, modelStr, responseFormat, language, style, keyAccess);
+  return handleSingleModelTts(body, modelStr, responseFormat, language, style, request, settings, keyAccess);
 }
 
-async function handleSingleModelTts(body, modelStr, responseFormat, language, style, keyAccess = null) {
+async function handleSingleModelTts(body, modelStr, responseFormat, language, style, request, settings, keyAccess = null) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
@@ -153,7 +153,10 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
 
     log.info("AUTH", `\x1b[32mUsing ${provider} account: ${credentials.connectionName}\x1b[0m`);
 
-    const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
+    const result = await handleTtsCore({
+      provider, model, input: body.input, credentials, responseFormat, language, style, options: body,
+      signal: request.signal, outboundProxyEnabled: settings.outboundProxyEnabled,
+    });
 
     if (result.success) {
       record(result, credentials.connectionId);
